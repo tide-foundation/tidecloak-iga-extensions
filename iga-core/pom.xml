@@ -95,13 +95,13 @@
         <dependency>
             <groupId>jakarta.persistence</groupId>
             <artifactId>jakarta.persistence-api</artifactId>
-            <version>3.1.0</version>
+            <version>3.2.0</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.17.2</version>
+            <version>2.21.7</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -110,26 +110,22 @@
               /opt/keycloak/lib/lib/main/). Keep at provided scope to avoid
               classloader conflicts and a duplicate class on the runtime path.
 
-              The pinned 2.17.2 is a COMPILE-ONLY floor and is deliberately not
-              kept in lockstep with the runtime jar. Keycloak does not pin
-              jackson in its root pom — the runtime version comes from the
-              Quarkus BOM, which moves 3.27.2 -> 3.33.4 in KC 26.7.5, so the
-              exact runtime jackson version is not statically resolvable from
-              source. The mismatch is API-safe: across iga-core we only touch
-              long-stable public Jackson 2.x API (ObjectMapper, JsonNode,
-              TypeReference, SerializationFeature, the CBORFactory no-arg
-              constructor, and the JsonInclude/JsonIgnoreProperties
-              annotations), all of which are unchanged throughout the 2.x line.
+              Pinned to the jackson the TideCloak 26.7.5 runtime ships (2.21.7,
+              same as jackson-databind above). Keycloak does not pin jackson in
+              its root pom; the runtime version comes from the Quarkus BOM
+              (3.33.4 in KC 26.7.5). Renovate does not manage these provided
+              pins: re-align them when the Keycloak base moves.
             -->
             <groupId>com.fasterxml.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-cbor</artifactId>
-            <version>2.17.2</version>
+            <version>2.21.7</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
+            <!-- Runtime jar: /opt/keycloak/lib/lib/boot/ (KC 26.7.5 ships 3.6.2.Final). -->
             <groupId>org.jboss.logging</groupId>
             <artifactId>jboss-logging</artifactId>
-            <version>3.5.3.Final</version>
+            <version>3.6.2.Final</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -138,14 +134,14 @@
               and the openssl PEMParser used by CertificationRequestParser to read the workload
               CSR on the server-identity enrolment endpoint and verify its proof of possession.
 
-              provided: Keycloak 26.5.5 already ships bcpkix/bcprov/bcutil-jdk18on-1.82 on the
+              provided: Keycloak 26.7.5 already ships bcpkix/bcprov/bcutil-jdk18on-1.86 on the
               server runtime classpath (/opt/keycloak/lib/lib/main/), so bundling them would put
-              duplicate classes on the runtime path. Version pinned to the runtime's 1.82 to keep
+              duplicate classes on the runtime path. Version pinned to the runtime's 1.86 to keep
               compile-time and runtime APIs identical. bcprov + bcutil arrive transitively.
             -->
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcpkix-jdk18on</artifactId>
-            <version>1.82</version>
+            <version>1.86</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
