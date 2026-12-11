@@ -66,9 +66,17 @@ public class TidePolicyService {
         em.flush();
     }
 
-    public TidePolicyEntity getPolicy(String id) {
-        List<TidePolicyEntity> results = em.createNamedQuery("TidePolicy.findById", TidePolicyEntity.class)
+    /**
+     * Returns the policy {@code id} only if it belongs to {@code realm}; a policy in
+     * another realm is reported as absent (null), never returned.
+     */
+    public TidePolicyEntity getPolicy(RealmModel realm, String id) {
+        if (realm == null) {
+            throw new IllegalArgumentException("realm is required to look up a Tide policy");
+        }
+        List<TidePolicyEntity> results = em.createNamedQuery("TidePolicy.findByIdAndRealm", TidePolicyEntity.class)
                 .setParameter("id", id)
+                .setParameter("realmId", realm.getId())
                 .getResultList();
         return results.isEmpty() ? null : results.get(0);
     }

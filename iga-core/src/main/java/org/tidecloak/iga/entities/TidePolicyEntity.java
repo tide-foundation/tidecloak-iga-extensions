@@ -11,8 +11,10 @@ import jakarta.persistence.Table;
 @Table(name = "TIDEPOLICY")
 @NamedQueries({
     @NamedQuery(
-        name = "TidePolicy.findById",
-        query = "SELECT d FROM TidePolicyEntity d WHERE d.id = :id"
+        // Always realm-scoped: ID is globally unique, so an id-only lookup would let a
+        // caller in one realm read another realm's policy.
+        name = "TidePolicy.findByIdAndRealm",
+        query = "SELECT d FROM TidePolicyEntity d WHERE d.id = :id AND d.realmId = :realmId"
     ),
     @NamedQuery(
         name = "TidePolicy.findByRealm",

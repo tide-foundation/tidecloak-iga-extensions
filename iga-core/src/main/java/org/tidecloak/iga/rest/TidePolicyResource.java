@@ -40,7 +40,8 @@ public class TidePolicyResource {
         if (this.auth == null) {
             throw new NotAuthorizedException("Bearer token required");
         }
-        TidePolicyEntity entity = this.service.getPolicy(id);
+        RealmModel realm = this.session.getContext().getRealm();
+        TidePolicyEntity entity = this.service.getPolicy(realm, id);
         if (entity != null) {
             return Response.ok(entity).build();
         } else {
