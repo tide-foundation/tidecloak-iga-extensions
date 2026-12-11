@@ -17,6 +17,7 @@ import org.midgard.models.SignatureResponse;
 import org.tidecloak.iga.attestors.TideAttestor;
 import org.tidecloak.iga.entities.IgaRealmCertEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
+import org.tidecloak.iga.nginx.PrivateHostname;
 
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -534,6 +535,13 @@ public final class ServerCertSigner {
             throw new RuntimeException("IGA realm-cert: CR " + realmCertCrId(realmCert)
                     + " has no server public key to validate the issued certificate against");
         }
+        // The hostname nginx serves this realm under; the certificate must carry exactly this SAN.
+        String frontendHost = PrivateHostname.frontendHost(session, realm);
+        if (frontendHost == null) {
+            throw new RuntimeException("IGA realm-cert: realm " + realm.getName()
+                    + " has no resolvable frontend host to certify as its private hostname");
+        }
+        String expectedHostname = PrivateHostname.of(realm.getName(), frontendHost);
         try {
             SignRequestSettingsMidgard settings = TideAttestor.constructSignSettings(config);
             ModelRequest request = ModelRequest.FromBytes(Base64.getDecoder().decode(carrier));
@@ -555,7 +563,7 @@ public final class ServerCertSigner {
             byte[] serverDer = assemble(response, REALM_MODE_SLOT_SERVER, "realm server certificate");
             IssuedCertificateValidator.ValidatedCertificate serverValidity =
                     IssuedCertificateValidator.validateRealmCertificate(
-                            serverDer, expectedSpki, caName, gvvk);
+                            serverDer, expectedSpki, caName, gvvk, expectedHostname);
 
             byte[] rootCaDer = assemble(response, REALM_MODE_SLOT_ROOT_CA, "root CA");
             IssuedCertificateValidator.ValidatedCertificate rootCaValidity =

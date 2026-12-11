@@ -1,11 +1,15 @@
 package org.tidecloak.iga.crypto;
 
 import org.bouncycastle.asn1.ASN1Encoding;
+import org.bouncycastle.asn1.ASN1IA5String;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Certificate;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -113,11 +117,15 @@ public final class IssuedCertificateValidator {
      *
      * <p>Its permitted lifetime is the one real difference: {@link #MAX_REALM_CERT_LIFETIME_MILLIS}
      * rather than the workload leaf's 11 years, because the ORK issues this one for 20 years.
+     *
+     * @param expectedDnsName the realm's private hostname ({@code PrivateHostname.of}), which must
+     *                        be the certificate's only subjectAltName
      */
     public static ValidatedCertificate validateRealmCertificate(byte[] certificateDer,
                                                                 byte[] expectedSpkiDer,
                                                                 String expectedIssuer,
-                                                                byte[] issuerRawPublicKey) {
+                                                                byte[] issuerRawPublicKey,
+                                                                String expectedDnsName) {
         X509CertificateHolder cert = parse(certificateDer, "realm certificate");
         requireSubjectPublicKey(cert, expectedSpkiDer, "realm certificate");
         requireIssuer(cert, expectedIssuer, "realm certificate");
@@ -126,7 +134,22 @@ public final class IssuedCertificateValidator {
         requireKeyUsage(cert, KeyUsage.digitalSignature, "realm certificate");
         requireExtendedKeyUsage(cert, "realm certificate", KeyPurposeId.id_kp_serverAuth);
         requireSignedBy(cert, issuerRawPublicKey, "realm certificate");
+        requireOnlyDnsName(cert, expectedDnsName);
         return validity;
+    }
+
+    /** The subjectAltName must be exactly one dNSName, equal to {@code expected} byte for byte. */
+    private static void requireOnlyDnsName(X509CertificateHolder cert, String expected) {
+        GeneralNames sans = GeneralNames.fromExtensions(
+                requireExtensions(cert, "realm certificate"), Extension.subjectAlternativeName);
+        GeneralName[] names = sans == null ? new GeneralName[0] : sans.getNames();
+        String actual = names.length == 1 && names[0].getTagNo() == GeneralName.dNSName
+                ? ASN1IA5String.getInstance(names[0].getName()).getString()
+                : null;
+        if (expected == null || !expected.equals(actual)) {
+            throw new InvalidIssuedCertificateException("realm certificate SAN must be exactly dNSName ["
+                    + expected + "], certificate carries " + Arrays.toString(names));
+        }
     }
 
     /**
