@@ -191,7 +191,7 @@ public final class NginxReconciler {
     private static List<NginxConfigRenderer.RealmBlock> materialize(KeycloakSession session) {
         Map<String, List<RealmModel>> byHostname = new HashMap<>();
         for (RealmModel realm : session.realms().getRealmsStream().toList()) {
-            String hostname = NginxConfigRenderer.privateHostname(realm);
+            String hostname = NginxConfigRenderer.privateHostname(session, realm);
             if (hostname != null) {
                 byHostname.computeIfAbsent(hostname, ignored -> new ArrayList<>()).add(realm);
             }

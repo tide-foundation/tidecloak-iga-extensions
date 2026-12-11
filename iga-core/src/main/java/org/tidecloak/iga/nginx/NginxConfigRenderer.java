@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.jboss.logging.Logger;
+import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 
 import java.io.IOException;
@@ -13,7 +14,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Renders a complete private nginx configuration generation.
@@ -31,14 +31,6 @@ import java.util.regex.Pattern;
  */
 public final class NginxConfigRenderer {
 
-    /** Without a suffix there are no private endpoints, so nothing is rendered. */
-    private static final String DOMAIN_SUFFIX_ENV = "TIDECLOAK_PRIVATE_DOMAIN_SUFFIX";
-
-    /** A single DNS label: what a realm name is allowed to become. */
-    private static final Pattern DNS_LABEL = Pattern.compile("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?");
-
-    private static final Pattern DOMAIN_SUFFIX = Pattern.compile("[a-z0-9.-]{1,253}");
-
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final Logger log = Logger.getLogger(NginxConfigRenderer.class);
@@ -54,34 +46,24 @@ public final class NginxConfigRenderer {
      * way through a reconcile every half hour.
      */
     public static boolean isPrivateTlsConfigured() {
-        return domainSuffix() != null;
+        return PrivateHostname.isPrivateEndpointEnabled();
     }
 
     /** One realm's private endpoint, resolved to everything the config needs to name it. */
     public record RealmBlock(String realmId, String hostname, long cryptoGeneration) {
     }
 
-    /**
-     * The realm's private hostname, or null if it cannot have one.
-     *
-     * <p>Validated, never sanitised. Rewriting an invalid name into a legal one lets two realms
-     * collapse onto one hostname — {@code my_realm} and {@code my-realm} both becoming
-     * {@code my-realm} — and nginx resolves a duplicate {@code server_name} by silently serving the
-     * first, which would hand one realm's clients the other realm's endpoint. Refusing is the only
-     * safe answer.
-     */
-    public static String privateHostname(RealmModel realm) {
-        String suffix = domainSuffix();
-        if (suffix == null) {
+    /** The realm's private hostname ({@link PrivateHostname}), or null if it cannot have one. */
+    public static String privateHostname(KeycloakSession session, RealmModel realm) {
+        if (!isPrivateTlsConfigured()) {
             return null;
         }
-        String label = realm.getName().toLowerCase();
-        if (!DNS_LABEL.matcher(label).matches()) {
-            log.warnf("Realm '%s' has no private endpoint: its name is not a valid DNS label.",
-                    realm.getName());
+        try {
+            return PrivateHostname.of(realm.getName(), PrivateHostname.frontendHost(session, realm));
+        } catch (IllegalArgumentException e) {
+            log.warnf("Realm '%s' has no private endpoint: %s", realm.getName(), e.getMessage());
             return null;
         }
-        return label + "." + suffix;
     }
 
     /**
@@ -229,21 +211,6 @@ public final class NginxConfigRenderer {
             node.put("cryptoGeneration", realm.cryptoGeneration());
         }
         return JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n";
-    }
-
-    /** Null when unset or malformed — either way there are no private endpoints. */
-    private static String domainSuffix() {
-        String suffix = System.getenv(DOMAIN_SUFFIX_ENV);
-        if (suffix == null || suffix.isBlank()) {
-            return null;
-        }
-        String trimmed = suffix.trim().toLowerCase();
-        if (!DOMAIN_SUFFIX.matcher(trimmed).matches()) {
-            log.errorf("%s is not a valid domain suffix: '%s'. No private endpoints will be rendered.",
-                    DOMAIN_SUFFIX_ENV, suffix);
-            return null;
-        }
-        return trimmed;
     }
 
     private static void writeFile(Path path, String body) throws IOException {
