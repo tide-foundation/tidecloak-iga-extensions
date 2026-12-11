@@ -89,6 +89,12 @@ takes it from the request, else from `realm_config.FrontendUrl`, and refuses if 
 back to this node's `UrlType.FRONTEND` base URI when the realm has no `frontendUrl` attribute. Must
 be absolute http(s) with a **DNS host** — an IP literal is rejected.
 
+The SAN is the realm's private hostname, `{DomainSafeRealmName}.client.{host}`, which nginx also
+serves the realm under: DomainSafeRealmName = lowercase(base32-nopad(SHA-256(UTF-8 realm name, exact
+case))), and host is the frontend host, lowercased (`PrivateHostname`; ORK, asgard and idp build the
+same string). At issuance `issueRealm` fails unless the certificate's SAN is exactly that one
+dNSName, before anything is stored, so the change request stays PENDING.
+
 ### Timestamp lives in dynamic data
 
 The certificate `NotBefore` is stamped at SEND time (`stampCertificateTimestamp`), as 8 bytes

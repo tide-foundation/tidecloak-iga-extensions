@@ -27,6 +27,8 @@ TideCloak IGA (Identity Governance & Administration) core module. Java / Maven.
   attestations actually come from (the producer attestation columns — this module never signs them).
   Getting the authorizer packs or the response slots wrong produces ORK errors that read as
   unrelated, and re-deriving any of it means reading two other repos.
+- **Private `:8443` hostname = realm-cert SAN**: `PrivateHostname` (`{DomainSafeRealmName}.client.{host}`); change it only in
+  lockstep with the ORK/asgard/idp copies and `PrivateHostnameTest`'s vectors. Never emit `server_names_hash_*` from the renderer.
 
 ## Other docs
 - `docs/IGA.md`, `docs/EXTENDING-IGA.md` — general IGA architecture & extension guide.
