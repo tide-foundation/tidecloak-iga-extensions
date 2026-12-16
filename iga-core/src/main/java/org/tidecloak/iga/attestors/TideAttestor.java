@@ -2514,6 +2514,14 @@ public class TideAttestor implements IgaAttestor {
         // quorum authorizes.
         if (ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) {
             byte[] policyBytes = readUnsignedPolicyBytesFromCr(cr);
+            // Reuse the issued carrier even before the first approval is recorded. Rebuilding it
+            // for a second admin who opens the popup while the first is still in the enclave would
+            // replace the carrier the first admin is signing, and their doken would then be lost.
+            String reusable = reusableJitCarrier(session, realm, cr, policyBytes);
+            if (reusable != null) {
+                log.infof("IGA jit-policy approval (phase 1): CR %s reuses its issued carrier.", cr.getId());
+                return reusable;
+            }
             return buildPolicySignCarrier(session, realm, cr, policyBytes, "jit-policy",
                     contractSourceFor(session, realm, policyBytes));
         }
@@ -3077,6 +3085,11 @@ public class TideAttestor implements IgaAttestor {
                 cr.getId(), "commit");
         // Re-checked at commit: the name may have been used since this change request was filed.
         requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+        // The authorizing policy the carrier presents must be the realm's admin policy as it is
+        // NOW. A carrier presenting any other policy would let the orks judge the admins' dokens
+        // against a quorum this realm did not choose.
+        requireCarrierPresentsAdminPolicy(java.util.Base64.getDecoder().decode(carrier),
+                readM0AdminPolicyBytes(session, realm), cr.getId());
 
         try {
             SignRequestSettingsMidgard settings = constructSignSettings(config);
@@ -3164,7 +3177,27 @@ public class TideAttestor implements IgaAttestor {
         } catch (RuntimeException e) {
             parsed = null;
         }
-        if (!GovernedReleasePlan.appliesTo(policyName, parsed)) return;
+        boolean rawPlan = GovernedReleasePlan.rawDeclaresPlan(unsignedPolicy);
+        if (!GovernedReleasePlan.appliesTo(policyName, parsed) && !rawPlan) return;
+        if (rawPlan && !GovernedReleasePlan.declaresPlan(parsed)) {
+            // A PlanKind entry the parser never reached (behind an unknown type or a malformed
+            // entry): the plan is hiding from every rule that reads the parsed params.
+            throw new IllegalArgumentException("the policy carries a PlanKind parameter that cannot be "
+                    + "parsed (an unknown type or malformed entry precedes it)");
+        }
+        // A plan must parse to exactly its own bytes, with no duplicate or unknown-type params,
+        // or the approvers' summary and the orks could read different plans.
+        if (parsed != null) {
+            List<String> defects = GovernedReleasePlan.rawParams(parsed.getDataToVerify()).defects();
+            if (!defects.isEmpty()) {
+                throw new IllegalArgumentException("malformed governed-release plan: "
+                        + String.join("; ", defects));
+            }
+            if (!java.util.Arrays.equals(parsed.ToBytes(), unsignedPolicy)) {
+                throw new IllegalArgumentException("malformed governed-release plan: re-serialising "
+                        + "it does not reproduce its bytes");
+            }
+        }
         String error = GovernedReleasePlan.nameBindingError(policyName, parsed);
         if (error != null) throw new IllegalArgumentException(error);
 
@@ -3226,6 +3259,95 @@ public class TideAttestor implements IgaAttestor {
                 throw new RuntimeException(where + " uploads a contract that is not the one the "
                         + "policy names");
             }
+        }
+    }
+
+    /** ModelRequest segments an approver's enclave must hand back unchanged, Draft first. */
+    private static final int[] CARRIER_FIXED_SEGMENTS = {3, 0, 1, 2, 4, 9};
+    private static final String[] CARRIER_SEGMENT_NAMES = {"name", "version", "expiry", "Draft",
+            "auth flow", "dynamic data", "dokens", "doken signatures", "authorizer certificate",
+            "authorizing policy"};
+    /** A reused phase-1 carrier must still have at least this long before it expires. */
+    static final long JIT_CARRIER_REUSE_MIN_SECONDS = 3600;
+
+    /**
+     * Require a carrier returned by an approver's enclave to extend the issued one: every segment
+     * except the dokens (6), their signatures (7), dynamic data (5) and the authorizer certificate
+     * (8) byte-equal, and every doken already stored still present. The enclave only appends a
+     * doken and its signature, so anything else changing means the approver signed, or someone
+     * substituted, a different request.
+     */
+    static void requireReturnedCarrierExtendsStored(byte[] stored, byte[] returned, String crId) {
+        String where = "IGA multiAdmin approval (phase 2): the returned model for CR " + crId;
+        for (int seg : CARRIER_FIXED_SEGMENTS) {
+            byte[] a = org.midgard.Serialization.Tools.TryGetValue(stored, seg);
+            byte[] b = org.midgard.Serialization.Tools.TryGetValue(returned, seg);
+            if (a == null || b == null || !MessageDigest.isEqual(a, b)) {
+                throw new RuntimeException(where + " does not carry the same "
+                        + CARRIER_SEGMENT_NAMES[seg] + " as the carrier this change request issued");
+            }
+        }
+        List<byte[]> before = dokensOf(stored);
+        List<byte[]> after = dokensOf(returned);
+        for (byte[] d : before) {
+            boolean kept = false;
+            for (byte[] e : after) {
+                if (MessageDigest.isEqual(d, e)) {
+                    kept = true;
+                    break;
+                }
+            }
+            if (!kept) {
+                throw new RuntimeException(where + " drops an admin approval (doken) the stored "
+                        + "carrier already holds");
+            }
+        }
+    }
+
+    /** The dokens in a carrier's Authorizer segment (6), in order; empty when there are none. */
+    static List<byte[]> dokensOf(byte[] carrier) {
+        List<byte[]> out = new ArrayList<>();
+        byte[] authorizer = org.midgard.Serialization.Tools.TryGetValue(carrier, 6);
+        if (authorizer == null || authorizer.length == 0) return out;
+        for (int i = 0; ; i++) {
+            byte[] d = org.midgard.Serialization.Tools.TryGetValue(authorizer, i);
+            if (d == null) break;
+            out.add(d);
+        }
+        return out;
+    }
+
+    /** Require the carrier's authorizing policy (segment 9) to be the realm's current admin policy. */
+    static void requireCarrierPresentsAdminPolicy(byte[] carrier, byte[] currentAdminPolicy, String crId) {
+        byte[] presented = org.midgard.Serialization.Tools.TryGetValue(carrier, 9);
+        if (currentAdminPolicy == null || presented == null
+                || !MessageDigest.isEqual(presented, currentAdminPolicy)) {
+            throw new RuntimeException("IGA jit-policy commit: the carrier for CR " + crId
+                    + " does not present the realm's current admin policy as its authorizer (it may "
+                    + "have been re-signed since approval); deny this change request and file it again");
+        }
+    }
+
+    /**
+     * The carrier already issued for a SIGN_JIT_POLICY change request, when it can be handed out
+     * again: it frames exactly these policy bytes, presents the current admin policy, and has at
+     * least {@link #JIT_CARRIER_REUSE_MIN_SECONDS} left before it expires. Null means build anew.
+     */
+    static String reusableJitCarrier(KeycloakSession session, RealmModel realm,
+                                     IgaChangeRequestEntity cr, byte[] policyBytes) {
+        String stored = cr.getRequestModel();
+        if (stored == null || stored.isBlank()) return null;
+        try {
+            byte[] bytes = java.util.Base64.getDecoder().decode(stored);
+            requireCarrierBindsPolicy(bytes, policyBytes, cr.getId(), "phase-1 reuse");
+            requireCarrierPresentsAdminPolicy(bytes, readM0AdminPolicyBytes(session, realm), cr.getId());
+            byte[] expiry = org.midgard.Serialization.Tools.TryGetValue(bytes, 2);
+            if (expiry == null || expiry.length != 8) return null;
+            long expiresAt = java.nio.ByteBuffer.wrap(expiry).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong();
+            if (expiresAt - (System.currentTimeMillis() / 1000L) < JIT_CARRIER_REUSE_MIN_SECONDS) return null;
+            return stored;
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
@@ -3475,14 +3597,7 @@ public class TideAttestor implements IgaAttestor {
             if (stored != null && !stored.isBlank()) {
                 byte[] storedBytes = java.util.Base64.getDecoder().decode(stored);
                 requireCarrierBindsPolicy(storedBytes, rowsPolicy, cr.getId(), "stored carrier");
-                byte[] storedDraft = org.midgard.Serialization.Tools.TryGetValue(storedBytes, 3);
-                byte[] submittedDraft = org.midgard.Serialization.Tools.TryGetValue(decoded, 3);
-                if (storedDraft == null || submittedDraft == null
-                        || !MessageDigest.isEqual(storedDraft, submittedDraft)) {
-                    throw new RuntimeException("IGA multiAdmin approval (phase 2): the returned model "
-                            + "for CR " + cr.getId() + " does not carry the same Draft as the "
-                            + "carrier this change request issued");
-                }
+                requireReturnedCarrierExtendsStored(storedBytes, decoded, cr.getId());
             }
         }
 
