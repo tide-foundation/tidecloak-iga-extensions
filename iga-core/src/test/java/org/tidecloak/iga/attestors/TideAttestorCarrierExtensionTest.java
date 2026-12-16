@@ -319,6 +319,37 @@ class TideAttestorCarrierExtensionTest {
     }
 
     @Test
+    void aPlanWhoseKeysAreNotThreeDifferentKeysIsRefused() {
+        String[][] pairs = {
+                {"AgentPublicKey", "GatewayPublicKey"},
+                {"AgentPublicKey", "VvkPublicKey"},
+                {"GatewayPublicKey", "VvkPublicKey"}};
+        for (String[] pair : pairs) {
+            // Non-test keys: the shared key is fixture key 9, not a published gard key.
+            Map<String, Object> overrides = new LinkedHashMap<>();
+            overrides.put(pair[0], ReleasePlanFixtures.key(9));
+            overrides.put(pair[1], ReleasePlanFixtures.key(9));
+            byte[] shared = ReleasePlanFixtures.planBytes(PLAN_ID, overrides);
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () ->
+                    attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID), shared, "alice"),
+                    pair[0] + "=" + pair[1]);
+            assertTrue(e.getMessage().contains(pair[0] + " and " + pair[1] + " are the same key"), e.getMessage());
+        }
+        verify(em, never()).persist(any());
+    }
+
+    @Test
+    void aPlanUsingAPublishedTestKeyIsStillAccepted() {
+        // The test-key match stays a summary warning, not a request refusal.
+        Map<String, Object> overrides = new LinkedHashMap<>();
+        overrides.put("AgentPublicKey", "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ");
+        byte[] withTestKey = ReleasePlanFixtures.planBytes(PLAN_ID, overrides);
+        assertTrue(org.tidecloak.iga.providers.GovernedReleasePlan.planIntegrityErrors(withTestKey,
+                org.midgard.models.Policy.Policy.From(withTestKey)).isEmpty());
+    }
+
+    @Test
     void aPlanThatCouldAuthorizeNewPoliciesIsRefused() {
         for (String[] models : List.of(new String[]{"Policy:1"}, new String[]{"any"},
                 new String[]{"BasicCustom<ReleaseStep>:BasicCustom<1>", "Policy:1"})) {

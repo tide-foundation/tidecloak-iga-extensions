@@ -298,30 +298,16 @@ public final class PolicySummary {
      * public. Only keys that decode strictly are compared; bad ones are already errors.
      */
     private static void keyCrossChecks(PolicyParameters params, List<String> errors, List<String> warnings) {
-        String[] names = {GovernedReleasePlan.P_AGENT_KEY, GovernedReleasePlan.P_GATEWAY_KEY,
-                GovernedReleasePlan.P_VVK_KEY};
-        byte[][] raw = new byte[names.length][];
-        for (int i = 0; i < names.length; i++) {
-            if (params.get(names[i]) instanceof String s) {
-                try {
-                    raw[i] = GovernedReleasePlan.decodeKey(s);
-                } catch (IllegalArgumentException ignored) {
-                    // reported by key()
-                }
+        for (String name : GovernedReleasePlan.PLAN_KEYS) {
+            if (params.get(name) instanceof String s) {
                 String label = GovernedReleasePlan.GARD_TEST_KEYS.get(s);
                 if (label != null) {
-                    warnings.add(names[i] + " is the published gard TEST key '" + label
+                    warnings.add(name + " is the published gard TEST key '" + label
                             + "' (its seed is public); never approve this outside a test realm");
                 }
             }
         }
-        for (int i = 0; i < names.length; i++) {
-            for (int j = i + 1; j < names.length; j++) {
-                if (raw[i] != null && raw[j] != null && Arrays.equals(raw[i], raw[j])) {
-                    errors.add(names[i] + " and " + names[j] + " are the same key");
-                }
-            }
-        }
+        errors.addAll(GovernedReleasePlan.sharedKeyErrors(params));
     }
 
     private static Map<String, Object> key(PolicyParameters params, String name, List<String> errors) {

@@ -970,6 +970,11 @@ public class IgaAdminResource {
                     .build();
         }
 
+        Response noCarrier = jitPolicyCarrierMissing(cr);
+        if (noCarrier != null) {
+            return noCarrier;
+        }
+
         String finalAttestation = attestor.combineFinal(session, cr, all);
         // ADOPT_* actions are handled by the extension router; every
         // other action type falls through to the dispatcher (whose tail also
@@ -1370,6 +1375,26 @@ public class IgaAdminResource {
                 refusals.put(memberId, refusal);
             }
         }
+    }
+
+    /**
+     * 409 NO_APPROVAL_CARRIER for a SIGN_JIT_POLICY change request that has no phase-1 carrier,
+     * or null. Its commit is the Policy:1 quorum sign over that carrier, so without one (a
+     * Tideless realm, or one whose admins never opened the approval) the replay could only throw,
+     * which surfaced as a 500. Refused here, before anything is applied: the CR stays PENDING.
+     */
+    static Response jitPolicyCarrierMissing(IgaChangeRequestEntity cr) {
+        if (!TideAttestor.ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) return null;
+        String carrier = cr.getRequestModel();
+        if (carrier != null && !carrier.isBlank()) return null;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "NO_APPROVAL_CARRIER");
+        body.put("changeRequestId", cr.getId());
+        body.put("message", "Change request " + cr.getId() + " has no approval-model carrier, so the "
+                + "JIT policy cannot be Policy:1-signed. Signing a policy needs a Tide realm in "
+                + "multiAdmin mode and the admins' approvals in the enclave. Nothing was applied; "
+                + "the change request is still PENDING.");
+        return Response.status(Response.Status.CONFLICT).entity(body).build();
     }
 
     /**

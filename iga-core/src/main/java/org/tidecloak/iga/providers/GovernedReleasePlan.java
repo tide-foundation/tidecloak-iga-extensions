@@ -316,9 +316,40 @@ public final class GovernedReleasePlan {
                 errors.add("a release plan must not be able to authorize new policies, but "
                         + authorizer);
             }
+            if (parsed.getParams() != null) errors.addAll(sharedKeyErrors(parsed.getParams()));
         }
         String roundTrip = roundTripDefect(policyBytes);
         if (roundTrip != null) errors.add(roundTrip);
+        return errors;
+    }
+
+    /** The plan's three keys, which must be three different keys. */
+    public static final List<String> PLAN_KEYS = List.of(P_AGENT_KEY, P_GATEWAY_KEY, P_VVK_KEY);
+
+    /**
+     * One error per pair of plan keys that are the same key. One party holding two roles defeats
+     * the separation the plan relies on. Only keys that decode strictly are compared; a key that
+     * does not decode is an error elsewhere.
+     */
+    public static List<String> sharedKeyErrors(PolicyParameters params) {
+        List<String> errors = new ArrayList<>();
+        byte[][] raw = new byte[PLAN_KEYS.size()][];
+        for (int i = 0; i < raw.length; i++) {
+            if (params.get(PLAN_KEYS.get(i)) instanceof String s) {
+                try {
+                    raw[i] = decodeKey(s);
+                } catch (IllegalArgumentException ignored) {
+                    // not a key; reported by the key checks
+                }
+            }
+        }
+        for (int i = 0; i < raw.length; i++) {
+            for (int j = i + 1; j < raw.length; j++) {
+                if (raw[i] != null && raw[j] != null && java.util.Arrays.equals(raw[i], raw[j])) {
+                    errors.add(PLAN_KEYS.get(i) + " and " + PLAN_KEYS.get(j) + " are the same key");
+                }
+            }
+        }
         return errors;
     }
 
