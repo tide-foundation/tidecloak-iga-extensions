@@ -4,6 +4,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
 
 import java.util.LinkedHashMap;
@@ -29,6 +30,20 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
 
     @Override
     public Response toResponse(IgaConflictException ex) {
+        if (ex instanceof GovernedReleaseNameUsedException used) {
+            return nameUsed(used);
+        }
+        if (ex.getExistingChangeRequestId() == null) {
+            // A conflict that is not about a pending change request: its own message is the
+            // only accurate description.
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("error", "CONFLICT");
+            body.put("message", ex.getMessage());
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(body)
+                    .type(MediaType.APPLICATION_JSON)
+                    .build();
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", "PENDING_CHANGE_REQUEST_CONFLICT");
         body.put("conflictingChangeRequestId", ex.getExistingChangeRequestId());
@@ -36,6 +51,22 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
                 + " for this entity (change request " + ex.getExistingChangeRequestId()
                 + "). Resolve or deny it before requesting this change.");
 
+        return Response.status(Response.Status.CONFLICT)
+                .entity(body)
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * 409 {@code GOVERNED_RELEASE_NAME_USED} with the refusal's own message and the policy name.
+     * The one body for a used plan name, whichever path refused it (request, commit or any
+     * other caller that lets the exception reach this mapper).
+     */
+    public static Response nameUsed(GovernedReleaseNameUsedException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", GovernedReleaseNameUsedException.ERROR);
+        body.put("policyName", ex.getPolicyName());
+        body.put("message", ex.getMessage());
         return Response.status(Response.Status.CONFLICT)
                 .entity(body)
                 .type(MediaType.APPLICATION_JSON)

@@ -46,6 +46,7 @@ import org.tidecloak.iga.providers.IgaAuthorizerService;
 import org.tidecloak.iga.entities.IgaForsetiContractEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaForsetiContractService;
+import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
@@ -3031,7 +3032,8 @@ public class TideAttestor implements IgaAttestor {
                 service.findPending(realm.getId(), ENTITY_TYPE_JIT_POLICY, entityId);
         if (pending != null) {
             throw new IgaConflictException("a signature for JIT policy '" + policyName
-                    + "' is already pending approval (change request " + pending.getId() + ")");
+                    + "' is already pending approval (change request " + pending.getId() + ")",
+                    pending.getId());
         }
 
         List<Map<String, Object>> rows = new ArrayList<>(1);
@@ -3201,13 +3203,13 @@ public class TideAttestor implements IgaAttestor {
 
         EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         if (new IgaRolePolicyService(em).findByRealmAndName(realm.getId(), policyName) != null) {
-            throw new IgaConflictException("governed-release plan names are single-use; '"
-                    + policyName + "' is already committed", null);
+            throw new GovernedReleaseNameUsedException(policyName, "governed-release plan names are "
+                    + "single-use; '" + policyName + "' is already committed");
         }
         if (new IgaChangeRequestService(em, session).hasApproved(realm.getId(),
                 ENTITY_TYPE_JIT_POLICY, jitPolicyEntityId(policyName))) {
-            throw new IgaConflictException("governed-release plan names are single-use; '"
-                    + policyName + "' was already approved and committed once", null);
+            throw new GovernedReleaseNameUsedException(policyName, "governed-release plan names are "
+                    + "single-use; '" + policyName + "' was already approved and committed once");
         }
     }
 

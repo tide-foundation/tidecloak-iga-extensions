@@ -1007,6 +1007,12 @@ public class IgaAdminResource {
                             "entityId", ev.getEntityId(),
                             "realmId", ev.getRealmId()))
                     .build();
+        } catch (org.tidecloak.iga.providers.GovernedReleaseNameUsedException used) {
+            // SIGN_JIT_POLICY re-checks a governed-release name at commit: it may have been used
+            // since this change request was filed. The check runs before any signing or write,
+            // so nothing was applied and the CR stays PENDING.
+            log.infof("IGA commit refused (CR %s): %s", cr.getId(), used.getMessage());
+            return IgaConflictExceptionMapper.nameUsed(used);
         } catch (IgaMapperConflictException mc) {
             // Layer-C guard (IgaReplayDispatcher): a governed ADD/UPDATE_PROTOCOL_MAPPER would
             // leave the client/scope with two active access-token mappers writing the same claim
@@ -3312,9 +3318,15 @@ public class IgaAdminResource {
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", e.getMessage())).build();
+        } catch (org.tidecloak.iga.providers.GovernedReleaseNameUsedException e) {
+            return IgaConflictExceptionMapper.nameUsed(e);
         } catch (IgaConflictException e) {
-            return Response.status(Response.Status.CONFLICT)
-                    .entity(Map.of("error", e.getMessage())).build();
+            java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("error", e.getMessage());
+            if (e.getExistingChangeRequestId() != null) {
+                body.put("conflictingChangeRequestId", e.getExistingChangeRequestId());
+            }
+            return Response.status(Response.Status.CONFLICT).entity(body).build();
         }
     }
 

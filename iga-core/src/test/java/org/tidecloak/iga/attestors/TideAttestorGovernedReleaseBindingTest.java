@@ -310,8 +310,22 @@ class TideAttestorGovernedReleaseBindingTest {
         byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
         IgaChangeRequestEntity cr = jitCr(ReleasePlanFixtures.name(PLAN_ID), plan, carrier(plan));
 
-        assertThrows(IgaConflictException.class, () -> attestor.replaySignJitPolicy(session, realm, cr));
+        org.tidecloak.iga.providers.GovernedReleaseNameUsedException e = assertThrows(
+                org.tidecloak.iga.providers.GovernedReleaseNameUsedException.class,
+                () -> attestor.replaySignJitPolicy(session, realm, cr));
         assertEquals("PENDING", cr.getStatus());
+
+        // What the client sees on the commit path: the name-used refusal, not a pending-CR
+        // conflict naming change request "null".
+        jakarta.ws.rs.core.Response r = org.tidecloak.iga.rest.IgaConflictExceptionMapper.nameUsed(e);
+        assertEquals(409, r.getStatus());
+        Map<?, ?> body = (Map<?, ?>) r.getEntity();
+        assertEquals("GOVERNED_RELEASE_NAME_USED", body.get("error"));
+        assertEquals(ReleasePlanFixtures.name(PLAN_ID), body.get("policyName"));
+        assertTrue(body.get("message").toString().contains("single-use"), body.toString());
+        // The generic mapper, for any path that lets it through, gives the same body.
+        assertEquals(body, new org.tidecloak.iga.rest.IgaConflictExceptionMapper().toResponse(e).getEntity());
+        assertTrue(!body.toString().contains("PENDING_CHANGE_REQUEST_CONFLICT"));
     }
 
     // ---- names ---------------------------------------------------------------------------------
@@ -328,7 +342,8 @@ class TideAttestorGovernedReleaseBindingTest {
     @Test
     void aCommittedNameCannotBeReused() {
         stubCommittedRow(new IgaRolePolicyEntity());
-        IgaConflictException e = assertThrows(IgaConflictException.class, () ->
+        IgaConflictException e = assertThrows(
+                org.tidecloak.iga.providers.GovernedReleaseNameUsedException.class, () ->
                 attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID),
                         ReleasePlanFixtures.planBytes(PLAN_ID), "alice"));
         assertTrue(e.getMessage().contains("single-use"), e.getMessage());
