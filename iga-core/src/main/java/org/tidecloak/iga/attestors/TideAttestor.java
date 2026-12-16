@@ -47,6 +47,7 @@ import org.tidecloak.iga.entities.IgaForsetiContractEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaForsetiContractService;
 import org.tidecloak.iga.providers.IgaConflictException;
+import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.replay.IgaReplayExtension;
 
@@ -3005,6 +3006,9 @@ public class TideAttestor implements IgaAttestor {
             throw new IllegalArgumentException("the reserved " + TIDE_REALM_ADMIN_POLICY_KEY
                     + " policy may not be written through the JIT path");
 
+        // governed-release:<PlanId> names are single-use and must equal the plan's PlanId.
+        requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+
         EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         IgaChangeRequestService service = new IgaChangeRequestService(em, session);
 
@@ -3066,6 +3070,13 @@ public class TideAttestor implements IgaAttestor {
         // The exact unsigned bytes the admins approved, and the row to store under.
         byte[] unsignedPolicy = readUnsignedPolicyBytesFromCr(cr);
         String policyName = readJitPolicyNameFromCr(cr);
+
+        // The carrier the orks sign must frame exactly the policy bytes in the rows, or the row
+        // stored below would hold bytes the quorum never approved. Checked before any signing.
+        requireCarrierBindsPolicy(java.util.Base64.getDecoder().decode(carrier), unsignedPolicy,
+                cr.getId(), "commit");
+        // Re-checked at commit: the name may have been used since this change request was filed.
+        requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
 
         try {
             SignRequestSettingsMidgard settings = constructSignSettings(config);
@@ -3132,6 +3143,127 @@ public class TideAttestor implements IgaAttestor {
         } catch (Exception e) {
             throw new RuntimeException("IGA jit-policy commit failed for realm " + realm.getName()
                     + " (CR " + cr.getId() + "): " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Refuse a policy name the governed-release rules do not allow.
+     *
+     * <p>Applies to a {@code governed-release:} name (any case) and to any policy declaring a
+     * {@code PlanKind}. The name must be exactly {@code governed-release:<PlanId>}
+     * ({@link IllegalArgumentException}, a 400), and it is single-use: refused when a row with
+     * that name is stored, or when an APPROVED change request for it exists, which keeps it
+     * refused after the row is deleted or purged at expiry ({@link IgaConflictException}, a 409).
+     * Names outside the namespace (Eir's weekly renewals, for one) are untouched.</p>
+     */
+    public static void requireGovernedReleaseNameUsable(KeycloakSession session, RealmModel realm,
+                                                        String policyName, byte[] unsignedPolicy) {
+        Policy parsed;
+        try {
+            parsed = Policy.From(unsignedPolicy);
+        } catch (RuntimeException e) {
+            parsed = null;
+        }
+        if (!GovernedReleasePlan.appliesTo(policyName, parsed)) return;
+        String error = GovernedReleasePlan.nameBindingError(policyName, parsed);
+        if (error != null) throw new IllegalArgumentException(error);
+
+        EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+        if (new IgaRolePolicyService(em).findByRealmAndName(realm.getId(), policyName) != null) {
+            throw new IgaConflictException("governed-release plan names are single-use; '"
+                    + policyName + "' is already committed", null);
+        }
+        if (new IgaChangeRequestService(em, session).hasApproved(realm.getId(),
+                ENTITY_TYPE_JIT_POLICY, jitPolicyEntityId(policyName))) {
+            throw new IgaConflictException("governed-release plan names are single-use; '"
+                    + policyName + "' was already approved and committed once", null);
+        }
+    }
+
+    /**
+     * Require that a serialized Policy:1 carrier signs exactly {@code policyBytes}.
+     *
+     * <p>Checks the carrier is a {@code Policy}/{@code 1} request on the {@code Policy:1} flow whose
+     * Draft is {@code [policyBytes]} or {@code [policyBytes, contract]}: Draft index 0 byte-equal to
+     * the policy, no revoke flag at index 2, nothing past it, and any contract at index 1 being the
+     * forseti source whose SHA-512 is the policy's ContractId. Throws on any difference.</p>
+     */
+    static void requireCarrierBindsPolicy(byte[] modelBytes, byte[] policyBytes, String crId,
+                                          String stage) {
+        String where = "IGA jit-policy " + stage + ": carrier for CR " + crId;
+        if (modelBytes == null || policyBytes == null) {
+            throw new RuntimeException(where + " or its policy bytes are missing");
+        }
+        String name = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 0));
+        String version = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 1));
+        String flow = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 4));
+        if (!"Policy".equals(name) || !"1".equals(version) || !POLICY_AUTH_FLOW.equals(flow)) {
+            throw new RuntimeException(where + " is not a Policy:1 policy-sign request");
+        }
+        byte[] draft = org.midgard.Serialization.Tools.TryGetValue(modelBytes, 3);
+        if (draft == null) throw new RuntimeException(where + " has no Draft");
+        byte[] framed = org.midgard.Serialization.Tools.TryGetValue(draft, 0);
+        if (framed == null || !MessageDigest.isEqual(framed, policyBytes)) {
+            throw new RuntimeException(where + " frames different policy bytes than the change "
+                    + "request carries (Draft does not match POLICY_BODY_UNSIGNED)");
+        }
+        if (org.midgard.Serialization.Tools.TryGetValue(draft, 2) != null
+                || org.midgard.Serialization.Tools.TryGetValue(draft, 3) != null) {
+            throw new RuntimeException(where + " carries Draft fields beyond the policy and its "
+                    + "contract (a revoke flag or unknown data)");
+        }
+        byte[] contract = org.midgard.Serialization.Tools.TryGetValue(draft, 1);
+        if (contract != null && contract.length > 0) {
+            String source = forsetiSourceFromUpload(contract);
+            String contractId;
+            try {
+                contractId = Policy.From(policyBytes).getContractId();
+            } catch (RuntimeException e) {
+                throw new RuntimeException(where + ": the policy bytes do not parse", e);
+            }
+            if (source == null || contractId == null
+                    || !contractId.equalsIgnoreCase(orkContractId(source))) {
+                throw new RuntimeException(where + " uploads a contract that is not the one the "
+                        + "policy names");
+            }
+        }
+    }
+
+    /** The source inside a {@code ["forseti", [placeholder, [source]]]} upload, or null. */
+    private static String forsetiSourceFromUpload(byte[] upload) {
+        byte[] type = org.midgard.Serialization.Tools.TryGetValue(upload, 0);
+        if (!"forseti".equals(utf8(type))) return null;
+        byte[] payload = org.midgard.Serialization.Tools.TryGetValue(upload, 1);
+        if (payload == null) return null;
+        byte[] inner = org.midgard.Serialization.Tools.TryGetValue(payload, 1);
+        if (inner == null) return null;
+        byte[] source = org.midgard.Serialization.Tools.TryGetValue(inner, 0);
+        return source == null ? null : utf8(source);
+    }
+
+    private static String utf8(byte[] b) {
+        return b == null ? null : new String(b, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The local name of the contract the orks know as {@code orkId} (the SHA-512 of its
+     * source), or null when no stored contract matches. For the read-time policy summary.
+     */
+    public static String contractNameForOrkId(KeycloakSession session, RealmModel realm,
+                                              String orkId) {
+        if (orkId == null || orkId.isBlank()) return null;
+        try {
+            EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+            for (IgaForsetiContractEntity contract : new IgaForsetiContractService(em).listByRealm(realm.getId())) {
+                String source = contract.getContractCode();
+                if (source == null || source.isBlank()) continue;
+                if (orkId.equalsIgnoreCase(orkContractId(source))) {
+                    return contract.getName() == null ? contract.getId() : contract.getName();
+                }
+            }
+            return null;
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
@@ -3329,6 +3461,29 @@ public class TideAttestor implements IgaAttestor {
         } catch (Exception e) {
             throw new RuntimeException("IGA multiAdmin approval (phase 2): returned model for CR "
                     + cr.getId() + " is not a valid ModelRequest: " + e.getMessage(), e);
+        }
+
+        // (1b) A policy signature must approve exactly the policy bytes this change request
+        // carries. Without this the server would store, and count an approval for, a carrier
+        // framing some other policy, and a console could show one policy while the enclave
+        // approved another. Checked against the rows AND against the stored carrier's Draft, so a
+        // row edited after phase 1 is refused too.
+        if (ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) {
+            byte[] rowsPolicy = readUnsignedPolicyBytesFromCr(cr);
+            requireCarrierBindsPolicy(decoded, rowsPolicy, cr.getId(), "phase-2 approval");
+            String stored = cr.getRequestModel();
+            if (stored != null && !stored.isBlank()) {
+                byte[] storedBytes = java.util.Base64.getDecoder().decode(stored);
+                requireCarrierBindsPolicy(storedBytes, rowsPolicy, cr.getId(), "stored carrier");
+                byte[] storedDraft = org.midgard.Serialization.Tools.TryGetValue(storedBytes, 3);
+                byte[] submittedDraft = org.midgard.Serialization.Tools.TryGetValue(decoded, 3);
+                if (storedDraft == null || submittedDraft == null
+                        || !MessageDigest.isEqual(storedDraft, submittedDraft)) {
+                    throw new RuntimeException("IGA multiAdmin approval (phase 2): the returned model "
+                            + "for CR " + cr.getId() + " does not carry the same Draft as the "
+                            + "carrier this change request issued");
+                }
+            }
         }
 
         // (2) Once-per-admin dedup FIRST, because whether the carrier may be written depends on

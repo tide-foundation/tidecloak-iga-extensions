@@ -111,6 +111,21 @@ public class IgaChangeRequestService {
     }
 
     /**
+     * True when an APPROVED (committed) change request exists for this entity. Used to keep
+     * single-use names single-use after their committed row has been deleted or purged.
+     */
+    public boolean hasApproved(String realmId, String entityType, String entityId) {
+        Long n = em.createQuery("SELECT COUNT(cr) FROM IgaChangeRequestEntity cr WHERE cr.realmId = :realmId"
+                        + " AND cr.entityType = :entityType AND cr.entityId = :entityId"
+                        + " AND cr.status = APPROVED", Long.class)
+                .setParameter("realmId", realmId)
+                .setParameter("entityType", entityType)
+                .setParameter("entityId", entityId)
+                .getSingleResult();
+        return n != null && n > 0;
+    }
+
+    /**
      * Find the first PENDING change request for ({@code realmId}, {@code entityType},
      * {@code entityId}) that is an <em>exact duplicate</em> of the proposed change:
      * same {@code actionType} AND a row payload equal (key-for-key, ignoring order)
