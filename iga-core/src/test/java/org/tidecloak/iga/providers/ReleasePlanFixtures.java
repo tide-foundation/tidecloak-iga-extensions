@@ -102,4 +102,44 @@ public final class ReleasePlanFixtures {
     public static byte[] planBytes(String planId, Map<String, Object> overrides) {
         return plan(params(planId, overrides), NOT_AFTER).ToBytes();
     }
+
+    // ---- raw parameter surgery, for policies the Midgard builder would never produce ----------
+
+    /** One raw parameter entry: TideMemory [name, type, value]. */
+    public static byte[] paramEntry(String name, String type, byte[] value) {
+        return org.midgard.Serialization.Tools.CreateTideMemory(
+                name.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                type.getBytes(java.nio.charset.StandardCharsets.UTF_8), value);
+    }
+
+    public static byte[] strEntry(String name, String value) {
+        return paramEntry(name, "str", value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** The raw parameter entries of an unsigned policy, in wire order. */
+    public static List<byte[]> paramEntries(byte[] policyBytes) {
+        byte[] dtv = org.midgard.Serialization.Tools.GetValue(policyBytes, 0);
+        byte[] section = org.midgard.Serialization.Tools.GetValue(dtv, 6);
+        List<byte[]> out = new java.util.ArrayList<>();
+        for (int i = 0; ; i++) {
+            byte[] e = org.midgard.Serialization.Tools.TryGetValue(section, i);
+            if (e == null) break;
+            out.add(e);
+        }
+        return out;
+    }
+
+    /** The same unsigned policy with its parameter section replaced by {@code entries}. */
+    public static byte[] withParamEntries(byte[] policyBytes, List<byte[]> entries) {
+        byte[] dtv = org.midgard.Serialization.Tools.GetValue(policyBytes, 0);
+        List<byte[]> sections = new java.util.ArrayList<>();
+        for (int i = 0; ; i++) {
+            byte[] s = org.midgard.Serialization.Tools.TryGetValue(dtv, i);
+            if (s == null) break;
+            sections.add(s);
+        }
+        sections.set(6, org.midgard.Serialization.Tools.CreateTideMemory(entries.toArray(new byte[0][])));
+        byte[] newDtv = org.midgard.Serialization.Tools.CreateTideMemory(sections.toArray(new byte[0][]));
+        return org.midgard.Serialization.Tools.CreateTideMemory(newDtv);
+    }
 }

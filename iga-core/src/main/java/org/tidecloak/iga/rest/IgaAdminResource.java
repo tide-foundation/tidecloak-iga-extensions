@@ -3143,7 +3143,8 @@ public class IgaAdminResource {
 
         // Same rule for a plan filed under any other name: a policy declaring a PlanKind is a
         // governed-release plan and is only ever installed by the quorum commit.
-        if (GovernedReleasePlan.declaresPlan(parsedPolicy)) {
+        if (GovernedReleasePlan.declaresPlan(parsedPolicy)
+                || GovernedReleasePlan.rawDeclaresPlan(Base64.getDecoder().decode(rep.getPolicy()))) {
             return governedReleaseUpsertRefused();
         }
 

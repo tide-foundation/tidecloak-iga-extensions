@@ -129,20 +129,30 @@ public final class PolicySummary {
         }
         s.put("params", dumpParams(p.getParams()));
 
-        // PolicyParameters stops parsing silently at the first type it does not know, so a param
-        // after it would be hidden. A re-serialisation that differs means this view is incomplete.
+        // What the parsed map cannot show: the Midgard parser keeps the last of two same-named
+        // params and stops silently at the first unknown type, so a duplicate, or anything after
+        // an unknown type, would be invisible here while another parser reads it differently.
+        // The raw walk sees every entry; the round-trip shows whether the view is complete.
+        GovernedReleasePlan.RawParams raw = GovernedReleasePlan.rawParams(dtv);
+        List<String> integrity = new ArrayList<>(raw.defects());
         try {
             if (!Arrays.equals(Policy.From(policyBytes).ToBytes(), policyBytes)) {
-                warnings.add("re-serialising the policy does not reproduce its bytes: some "
+                integrity.add("re-serialising the policy does not reproduce its bytes: some "
                         + "parameters may not be shown");
             }
         } catch (RuntimeException e) {
-            warnings.add("re-serialising the policy failed: " + e.getMessage());
+            integrity.add("re-serialising the policy failed: " + e.getMessage());
         }
 
-        if (GovernedReleasePlan.appliesTo(policyName, p)) {
+        // A plan is recognised by its name, its parsed PlanKind, or a PlanKind the parser never
+        // reached; for a plan every integrity defect is an error, for anything else a warning.
+        boolean plan = GovernedReleasePlan.appliesTo(policyName, p)
+                || raw.names().contains(GovernedReleasePlan.P_PLAN_KIND);
+        if (!plan) warnings.addAll(integrity);
+
+        if (plan) {
             s.put("kind", GovernedReleasePlan.PLAN_KIND);
-            List<String> errors = new ArrayList<>();
+            List<String> errors = new ArrayList<>(integrity);
             s.put("release", releaseView(p, policyName, errors, warnings));
             if (!errors.isEmpty()) {
                 s.put("errors", errors);
@@ -163,9 +173,22 @@ public final class PolicySummary {
         String nameError = GovernedReleasePlan.nameBindingError(policyName, p);
         if (nameError != null) errors.add(nameError);
 
-        for (String name : params.keySet()) {
+        for (Map.Entry<String, Object> e : params.entrySet()) {
+            String name = e.getKey();
+            String shown = GovernedReleasePlan.firstNonPrintableAscii(name) == null
+                    ? name : GovernedReleasePlan.hex(name.getBytes(StandardCharsets.UTF_8));
             if (!GovernedReleasePlan.PLAN_PARAMS.contains(name)) {
-                warnings.add("unexpected plan parameter '" + name + "'");
+                warnings.add("unexpected plan parameter '" + GovernedReleasePlan.truncate(shown, 64) + "'");
+            }
+            // Steps is restricted by its own parser. Every other str param must be printable
+            // ASCII, so a homoglyph, bidi override or zero-width character cannot make, say, the
+            // repo or target environment read as something it is not.
+            if (e.getValue() instanceof String v && !GovernedReleasePlan.P_STEPS.equals(name)) {
+                String bad = GovernedReleasePlan.firstNonPrintableAscii(v);
+                if (bad != null) {
+                    errors.add("parameter '" + GovernedReleasePlan.truncate(shown, 64)
+                            + "' contains a character outside printable ASCII (" + bad + ")");
+                }
             }
         }
 
@@ -210,6 +233,7 @@ public final class PolicySummary {
         keys.put("gateway", key(params, GovernedReleasePlan.P_GATEWAY_KEY, errors));
         keys.put("vvk", key(params, GovernedReleasePlan.P_VVK_KEY, errors));
         r.put("keys", keys);
+        keyCrossChecks(params, errors, warnings);
 
         // Steps.
         String stepsJson = str(params, GovernedReleasePlan.P_STEPS, errors);
@@ -252,6 +276,38 @@ public final class PolicySummary {
             }
         }
         return r;
+    }
+
+    /**
+     * The three keys must be three different keys (one party holding two roles defeats the
+     * separation the plan relies on), and none may be a published gard test key, whose seed is
+     * public. Only keys that decode strictly are compared; bad ones are already errors.
+     */
+    private static void keyCrossChecks(PolicyParameters params, List<String> errors, List<String> warnings) {
+        String[] names = {GovernedReleasePlan.P_AGENT_KEY, GovernedReleasePlan.P_GATEWAY_KEY,
+                GovernedReleasePlan.P_VVK_KEY};
+        byte[][] raw = new byte[names.length][];
+        for (int i = 0; i < names.length; i++) {
+            if (params.get(names[i]) instanceof String s) {
+                try {
+                    raw[i] = GovernedReleasePlan.decodeKey(s);
+                } catch (IllegalArgumentException ignored) {
+                    // reported by key()
+                }
+                String label = GovernedReleasePlan.GARD_TEST_KEYS.get(s);
+                if (label != null) {
+                    warnings.add(names[i] + " is the published gard TEST key '" + label
+                            + "' (its seed is public); never approve this outside a test realm");
+                }
+            }
+        }
+        for (int i = 0; i < names.length; i++) {
+            for (int j = i + 1; j < names.length; j++) {
+                if (raw[i] != null && raw[j] != null && Arrays.equals(raw[i], raw[j])) {
+                    errors.add(names[i] + " and " + names[j] + " are the same key");
+                }
+            }
+        }
     }
 
     private static Map<String, Object> key(PolicyParameters params, String name, List<String> errors) {

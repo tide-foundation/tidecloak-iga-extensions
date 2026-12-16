@@ -138,8 +138,102 @@ public final class GovernedReleasePlan {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Raw parameter walk
+    // ---------------------------------------------------------------------------------------
+
+    /** Param types the policy format defines. */
+    static final Set<String> KNOWN_PARAM_TYPES = Set.of("str", "num", "bnum", "bln", "byt");
+
+    /** Names and defects found by walking a policy's parameter entries directly. */
+    public record RawParams(List<String> names, List<String> defects) {
+    }
+
+    /**
+     * Walk the parameter section (index 6 of dataToVerify) entry by entry, without the Midgard
+     * parser. That parser keeps the LAST of two entries with one name and stops silently at the
+     * first type it does not know, so neither a duplicate nor anything after an unknown type would
+     * be visible in the parsed map. This walk sees every entry.
+     */
+    public static RawParams rawParams(byte[] dataToVerify) {
+        List<String> names = new ArrayList<>();
+        List<String> defects = new ArrayList<>();
+        byte[] section = dataToVerify == null ? null
+                : org.midgard.Serialization.Tools.TryGetValue(dataToVerify, 6);
+        if (section == null) {
+            defects.add("the policy has no parameter section");
+            return new RawParams(names, defects);
+        }
+        if (section.length == 0) return new RawParams(names, defects);
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; ; i++) {
+            byte[] entry = org.midgard.Serialization.Tools.TryGetValue(section, i);
+            if (entry == null) break;
+            byte[] n = org.midgard.Serialization.Tools.TryGetValue(entry, 0);
+            byte[] t = org.midgard.Serialization.Tools.TryGetValue(entry, 1);
+            byte[] v = org.midgard.Serialization.Tools.TryGetValue(entry, 2);
+            if (n == null || t == null || v == null) {
+                defects.add("parameter entry " + i + " is malformed");
+                continue;
+            }
+            String name = new String(n, StandardCharsets.UTF_8);
+            String type = new String(t, StandardCharsets.UTF_8);
+            names.add(name);
+            String shown = "'" + truncate(name, 64) + "'";
+            if (!seen.add(name)) defects.add("parameter " + shown + " appears more than once");
+            if (!KNOWN_PARAM_TYPES.contains(type)) {
+                defects.add("parameter " + shown + " has unknown type '" + truncate(type, 16) + "'");
+            } else if (type.equals("num") && v.length != 4) {
+                defects.add("parameter " + shown + " is a num of " + v.length + " bytes, not 4");
+            } else if (type.equals("bln") && v.length != 1) {
+                defects.add("parameter " + shown + " is a bln of " + v.length + " bytes, not 1");
+            }
+        }
+        return new RawParams(names, defects);
+    }
+
+    /**
+     * True when any raw parameter entry is named PlanKind, even one the Midgard parser would not
+     * reach. Used so a plan cannot escape the governed-release rules by hiding its PlanKind.
+     */
+    public static boolean rawDeclaresPlan(byte[] policyBytes) {
+        try {
+            byte[] dtv = org.midgard.Serialization.Tools.TryGetValue(policyBytes, 0);
+            return dtv != null && rawParams(dtv).names().contains(P_PLAN_KIND);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Index and code point of the first character outside printable ASCII (0x20-0x7E), or null.
+     * Homoglyphs, bidi overrides and zero-width characters can make a value look like another.
+     */
+    public static String firstNonPrintableAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c > 0x7E) {
+                return String.format("U+%04X at index %d", s.codePointAt(i), i);
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Keys and fingerprints
     // ---------------------------------------------------------------------------------------
+
+    /**
+     * The published gard TEST keys. Their seeds are public (SHA-256 of
+     * {@code "gard-test-only:<label>"}), so a plan naming one is signable by anyone. Copied from
+     * tide-foundation/gard {@code contracts/release_step/vectors/release_step.v1.json}
+     * ({@code keys.agent/gateway/vvk/other}), gard commit 0812339, file SHA-256
+     * 608b18ea215b4e20ec4f1af5ec82e13ef12506b5c2244661dbeaae012f528531.
+     */
+    public static final Map<String, String> GARD_TEST_KEYS = Map.of(
+            "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ", "agent",
+            "iSjboATPJt3doGanR6Mjmp5ZnrLt1zYnyFi1kVo9mnE", "gateway",
+            "6J404viBWsEfjOpcOU07FYOmDoLkkNlqrWklYdzXdyQ", "vvk",
+            "0gU2ATbt8FcoQaSTFlJ0HvQSE4K38XCwg-QSaY53wpk", "other");
 
     /**
      * Strictly decode a key param: base64url without padding, exactly 43 characters, 32 bytes,

@@ -106,6 +106,15 @@ class IgaGovernedReleaseUpsertRefusalTest {
     }
 
     @Test
+    void aPlanHidingItsPlanKindBehindAnUnknownTypeIsRefused() {
+        byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
+        java.util.List<byte[]> entries = new java.util.ArrayList<>();
+        entries.add(ReleasePlanFixtures.paramEntry("Aaa", "xyz", new byte[]{1}));
+        entries.addAll(ReleasePlanFixtures.paramEntries(plan));
+        assertRefusedWithoutWrite(upsert("innocent-looking", ReleasePlanFixtures.withParamEntries(plan, entries)));
+    }
+
+    @Test
     void ordinaryPoliciesAreStillStored() {
         org.midgard.models.Policy.PolicyParameters p = new org.midgard.models.Policy.PolicyParameters();
         p.put("resource", "myclient");
