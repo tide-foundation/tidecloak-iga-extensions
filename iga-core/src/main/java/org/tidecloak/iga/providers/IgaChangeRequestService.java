@@ -117,10 +117,12 @@ public class IgaChangeRequestService {
     public boolean hasApproved(String realmId, String entityType, String entityId) {
         Long n = em.createQuery("SELECT COUNT(cr) FROM IgaChangeRequestEntity cr WHERE cr.realmId = :realmId"
                         + " AND cr.entityType = :entityType AND cr.entityId = :entityId"
-                        + " AND cr.status = APPROVED", Long.class)
+                        + " AND cr.status = :status", Long.class)
                 .setParameter("realmId", realmId)
                 .setParameter("entityType", entityType)
                 .setParameter("entityId", entityId)
+                // STATUS is a plain String column (not an enum), so the value is bound as a string.
+                .setParameter("status", "APPROVED")
                 .getSingleResult();
         return n != null && n > 0;
     }
