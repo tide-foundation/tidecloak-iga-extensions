@@ -42,6 +42,9 @@ public final class GovernedReleasePlan {
     public static final int MIN_STEP_MAX = 1;
     public static final int MAX_STEP_MAX = 5;
     public static final int MAX_INPUT_VALUE_CHARS = 256;
+    public static final int MAX_INPUTS = 32;
+    /** Workflow inputs the gateway adds itself; a plan may not set them. */
+    public static final Set<String> RESERVED_INPUT_NAMES = Set.of("plan_receipt", "plan_policy");
 
     public static final String P_AGENT_KEY = "AgentPublicKey";
     public static final String P_GATEWAY_KEY = "GatewayPublicKey";
@@ -75,6 +78,7 @@ public final class GovernedReleasePlan {
     static final Pattern WORKFLOW = Pattern.compile("^[A-Za-z0-9._-]{1,64}\\.ya?ml$");
     static final Pattern COMMIT_SHA = Pattern.compile("^[0-9a-f]{40}$");
     static final Pattern B64URL_32 = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    static final Pattern INPUT_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_-]{0,63}$");
 
     private static final ObjectMapper STRICT_JSON = new ObjectMapper()
             .configure(JsonParser.Feature.STRICT_DUPLICATE_DETECTION, true);
@@ -298,12 +302,6 @@ public final class GovernedReleasePlan {
             } catch (IllegalArgumentException e) {
                 w.add("inputs_sha could not be recomputed: " + e.getMessage());
             }
-            for (Map.Entry<String, String> in : s.inputs().entrySet()) {
-                if (!plainInputValue(in.getValue())) {
-                    w.add("input '" + in.getKey() + "' has a value outside printable ASCII without "
-                            + "quote or backslash, or longer than " + MAX_INPUT_VALUE_CHARS);
-                }
-            }
             if (!w.isEmpty()) out.put(i, w);
         }
         try {
@@ -314,6 +312,45 @@ public final class GovernedReleasePlan {
         } catch (IllegalArgumentException e) {
             out.computeIfAbsent(-1, k -> new ArrayList<>())
                     .add("Steps could not be re-encoded as JCS: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * Plan errors in a structurally valid Steps list: input names and values the release_step
+     * contract and the verifier refuse. Each message is prefixed with the step id.
+     */
+    public static List<String> stepErrors(List<Step> steps) {
+        List<String> out = new ArrayList<>();
+        for (Step s : steps) {
+            for (String e : inputErrors(s.inputs())) out.add("step " + s.id() + ": " + e);
+        }
+        return out;
+    }
+
+    /**
+     * Why a step's inputs map would be refused, empty when it is acceptable: more than
+     * {@value #MAX_INPUTS} inputs, a name outside {@code ^[A-Za-z_][A-Za-z0-9_-]{0,63}$} or one of
+     * the reserved names, or a value outside printable ASCII 0x20-0x7E, containing {@code "} or
+     * {@code \}, or longer than {@value #MAX_INPUT_VALUE_CHARS} characters.
+     */
+    public static List<String> inputErrors(Map<String, String> inputs) {
+        List<String> out = new ArrayList<>();
+        if (inputs.size() > MAX_INPUTS) {
+            out.add("has " + inputs.size() + " inputs; the limit is " + MAX_INPUTS);
+        }
+        for (Map.Entry<String, String> in : inputs.entrySet()) {
+            String name = in.getKey();
+            String shown = "'" + truncate(name, 64) + "'";
+            if (RESERVED_INPUT_NAMES.contains(name)) {
+                out.add("input name " + shown + " is reserved");
+            } else if (!INPUT_NAME.matcher(name).matches()) {
+                out.add("input name " + shown + " must match " + INPUT_NAME.pattern());
+            }
+            if (!plainInputValue(in.getValue())) {
+                out.add("input " + shown + " has a value outside printable ASCII, containing a quote "
+                        + "or backslash, or longer than " + MAX_INPUT_VALUE_CHARS + " characters");
+            }
         }
         return out;
     }

@@ -235,6 +235,10 @@ public final class PolicySummary {
                     m.put("pinned", pinned);
                     m.put("inputs", st.inputs());
                     m.put("inputsSha", st.inputsSha());
+                    // Input names/values the contract refuses are plan errors, not warnings.
+                    List<String> stepErrors = GovernedReleasePlan.inputErrors(st.inputs());
+                    m.put("errors", stepErrors);
+                    for (String x : stepErrors) errors.add("step " + st.id() + ": " + x);
                     List<String> w = sw.getOrDefault(i, List.of());
                     m.put("warnings", w);
                     for (String x : w) warnings.add("step " + st.id() + ": " + x);

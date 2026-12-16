@@ -1,0 +1,148 @@
+{
+  "description": "Language-neutral JCS + inputs_sha vectors for GARD plan step inputs (used by the C# contract tests, the JS verifier tests and the iga-extensions Java summary). inputs_sha = base64url_nopad(SHA-256(JCS(inputs))). JCS (RFC 8785) of a flat string->string map: keys sorted by UTF-16 code unit (= byte order for ASCII), no whitespace, each name and value in double quotes. Allowed: names ^[A-Za-z_][A-Za-z0-9_-]{0,63}$ except plan_receipt and plan_policy; values are strings of printable ASCII 0x20-0x7E without '\"' and '\\', at most 256 chars; at most 32 inputs. With that charset JCS never escapes anything. 'valid': produce jcs, jcs_hex (UTF-8 bytes) and inputs_sha exactly. 'invalid': refuse the map; never escape and hash it.",
+  "valid": [
+    {
+      "name": "empty",
+      "inputs": {},
+      "jcs": "{}",
+      "jcs_hex": "7b7d",
+      "inputs_sha": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o"
+    },
+    {
+      "name": "single",
+      "inputs": {
+        "image_tag": "abc1234"
+      },
+      "jcs": "{\"image_tag\":\"abc1234\"}",
+      "jcs_hex": "7b22696d6167655f746167223a2261626331323334227d",
+      "inputs_sha": "LucrjTajcayxLjOd2oHHAKjd8RIS1--FvDDsB5W0Thk"
+    },
+    {
+      "name": "deploy-like",
+      "inputs": {
+        "deploy_vms": "true",
+        "mode": "fail",
+        "tool_version": "1.2.3",
+        "pkg_version": "0.1.2-rc.1",
+        "reset": "true",
+        "version": ""
+      },
+      "jcs": "{\"deploy_vms\":\"true\",\"mode\":\"fail\",\"pkg_version\":\"0.1.2-rc.1\",\"reset\":\"true\",\"tool_version\":\"1.2.3\",\"version\":\"\"}",
+      "jcs_hex": "7b226465706c6f795f766d73223a2274727565222c226d6f6465223a226661696c222c22706b675f76657273696f6e223a22302e312e322d72632e31222c227265736574223a2274727565222c22746f6f6c5f76657273696f6e223a22312e322e33222c2276657273696f6e223a22227d",
+      "inputs_sha": "fH_gJ6GYI-bun4mqx9fMgGbaSlewHuisL_94VTjLucY"
+    },
+    {
+      "name": "ordinal-order",
+      "inputs": {
+        "b": "2",
+        "B": "1",
+        "_x": "3",
+        "a_b": "4",
+        "a-b": "5",
+        "A9": "6"
+      },
+      "jcs": "{\"A9\":\"6\",\"B\":\"1\",\"_x\":\"3\",\"a-b\":\"5\",\"a_b\":\"4\",\"b\":\"2\"}",
+      "jcs_hex": "7b224139223a2236222c2242223a2231222c225f78223a2233222c22612d62223a2235222c22615f62223a2234222c2262223a2232227d",
+      "inputs_sha": "hVcI1Ti-qi6qJHzz5dPTc70-B0nFXXFosPjiuqcSr8g"
+    },
+    {
+      "name": "punctuation",
+      "inputs": {
+        "note": "a b!#$%&'()*+,-./:;<=>?@[]^_`{|}~",
+        "path": "x/y z"
+      },
+      "jcs": "{\"note\":\"a b!#$%&'()*+,-./:;<=>?@[]^_`{|}~\",\"path\":\"x/y z\"}",
+      "jcs_hex": "7b226e6f7465223a2261206221232425262728292a2b2c2d2e2f3a3b3c3d3e3f405b5d5e5f607b7c7d7e222c2270617468223a22782f79207a227d",
+      "inputs_sha": "HYzYrNhaiFkC1J823jfQ4y6Bs0cMLvRIc0nxopu3igM"
+    },
+    {
+      "name": "max-value-256",
+      "inputs": {
+        "long": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+      },
+      "jcs": "{\"long\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\"}",
+      "jcs_hex": "7b226c6f6e67223a2276767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676227d",
+      "inputs_sha": "HsmPimk_sd2LnUXDspq9RRFRe5u9VhKq_hq46Swcaxs"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "value-double-quote",
+      "inputs": {
+        "a": "x\"y"
+      }
+    },
+    {
+      "name": "value-backslash",
+      "inputs": {
+        "a": "x\\y"
+      }
+    },
+    {
+      "name": "value-newline",
+      "inputs": {
+        "a": "x\ny"
+      }
+    },
+    {
+      "name": "value-tab",
+      "inputs": {
+        "a": "x\ty"
+      }
+    },
+    {
+      "name": "value-non-ascii",
+      "inputs": {
+        "a": "café"
+      }
+    },
+    {
+      "name": "value-del",
+      "inputs": {
+        "a": "xy"
+      }
+    },
+    {
+      "name": "value-257-chars",
+      "inputs": {
+        "a": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+      }
+    },
+    {
+      "name": "value-not-string",
+      "inputs": {
+        "a": true
+      }
+    },
+    {
+      "name": "name-leading-digit",
+      "inputs": {
+        "1a": "x"
+      }
+    },
+    {
+      "name": "name-dot",
+      "inputs": {
+        "a.b": "x"
+      }
+    },
+    {
+      "name": "name-non-ascii",
+      "inputs": {
+        "näme": "x"
+      }
+    },
+    {
+      "name": "name-reserved-plan_receipt",
+      "inputs": {
+        "plan_receipt": "x"
+      }
+    },
+    {
+      "name": "name-reserved-plan_policy",
+      "inputs": {
+        "plan_policy": "x"
+      }
+    }
+  ]
+}
