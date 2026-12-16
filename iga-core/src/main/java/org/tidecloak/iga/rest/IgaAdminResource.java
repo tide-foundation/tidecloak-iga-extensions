@@ -45,6 +45,7 @@ import org.tidecloak.iga.providers.IgaLicensingDraftService;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.IgaJitPolicyService;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
+import org.tidecloak.iga.providers.PolicySummary;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
 import org.tidecloak.iga.replay.EntityVanishedException;
@@ -2661,6 +2662,17 @@ public class IgaAdminResource {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
 
+        // A policy-signature request carries the exact bytes the quorum signs. Rewriting them in
+        // place would let a single admin swap the policy under a request others are reviewing, so
+        // such a request is immutable: deny it and file a new one.
+        if (TideAttestor.ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", "POLICY_ROWS_IMMUTABLE",
+                            "message", "the policy of a " + TideAttestor.ACTION_SIGN_JIT_POLICY
+                                    + " change request cannot be edited; deny it and file a new one"))
+                    .build();
+        }
+
         List<Map<String, Object>> newRows = (List<Map<String, Object>>) body.get("rows");
         if (newRows == null) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -3121,6 +3133,18 @@ public class IgaAdminResource {
                     .build();
         }
         Long expiry = parsedPolicy.getExpiry();
+
+        // governed-release:<PlanId> names are single-use here too, and must equal the PlanId.
+        try {
+            TideAttestor.requireGovernedReleaseNameUsable(session, realm, rep.getName(),
+                    Base64.getDecoder().decode(rep.getPolicy()));
+        } catch (IllegalArgumentException e) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", e.getMessage())).build();
+        } catch (IgaConflictException e) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage())).build();
+        }
 
         // A JIT policy's fallback lifetime is bounded by the realm's own access token lifespan.
         // MaxJitLifetimeSeconds lives INSIDE the signed policy and cannot be corrected here, so the
@@ -3848,6 +3872,14 @@ public class IgaAdminResource {
         rep.setResolvedBy(cr.getResolvedBy());
         try {
             rep.setRows(service.parseRows(cr.getRowsJson()));
+        } catch (Exception ignored) {
+        }
+        // The readable policy summary is computed HERE, from the policy bytes in the rows, on every
+        // read. Any stored POLICY_SUMMARY is dropped first: rows are editable, so a stored summary
+        // could describe different bytes from the ones being approved.
+        try {
+            PolicySummary.applyToRows(rep.getRows(), cr.getActionType(),
+                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId));
         } catch (Exception ignored) {
         }
         long authCount = service.countAuthorizations(cr.getId());
