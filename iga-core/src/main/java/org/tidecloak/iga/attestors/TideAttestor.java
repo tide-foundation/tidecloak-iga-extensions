@@ -3185,17 +3185,15 @@ public class TideAttestor implements IgaAttestor {
             throw new IllegalArgumentException("the policy carries a PlanKind parameter that cannot be "
                     + "parsed (an unknown type or malformed entry precedes it)");
         }
-        // A plan must parse to exactly its own bytes, with no duplicate or unknown-type params,
-        // or the approvers' summary and the orks could read different plans.
+        // A plan must parse to exactly its own bytes: no duplicate or unknown-type params, exact
+        // num/bln widths, strict UTF-8, no trailing bytes, params in ordinal order. The orks'
+        // parser is lax in each of these places, so otherwise the approvers' summary and the
+        // orks could read different plans. A plan must also not be an authorizer of new policies.
         if (parsed != null) {
-            List<String> defects = GovernedReleasePlan.rawParams(parsed.getDataToVerify()).defects();
+            List<String> defects = GovernedReleasePlan.planIntegrityErrors(unsignedPolicy, parsed);
             if (!defects.isEmpty()) {
                 throw new IllegalArgumentException("malformed governed-release plan: "
                         + String.join("; ", defects));
-            }
-            if (!java.util.Arrays.equals(parsed.ToBytes(), unsignedPolicy)) {
-                throw new IllegalArgumentException("malformed governed-release plan: re-serialising "
-                        + "it does not reproduce its bytes");
             }
         }
         String error = GovernedReleasePlan.nameBindingError(policyName, parsed);

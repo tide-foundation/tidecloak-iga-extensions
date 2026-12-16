@@ -288,4 +288,50 @@ class TideAttestorCarrierExtensionTest {
                 attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID), dup, "alice"));
         assertTrue(e.getMessage().contains("appears more than once"), e.getMessage());
     }
+
+    @Test
+    void aPlanWithParamsOutOfOrderIsRefused() {
+        // Every entry valid and unique; only the order differs, which the round-trip cannot see.
+        List<byte[]> entries = new ArrayList<>(ReleasePlanFixtures.paramEntries(plan()));
+        java.util.Collections.reverse(entries);
+        byte[] reordered = ReleasePlanFixtures.withParamEntries(plan(), entries);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () ->
+                attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID), reordered, "alice"));
+        assertTrue(e.getMessage().contains("ordinal name order"), e.getMessage());
+        verify(em, never()).persist(any());
+    }
+
+    @Test
+    void aPlanWithALongNumIsRefused() {
+        // Midgard and the orks read the first 4 bytes and ignore the rest.
+        List<byte[]> entries = new ArrayList<>();
+        for (byte[] en : ReleasePlanFixtures.paramEntries(plan())) {
+            String name = new String(Tools.GetValue(en, 0), StandardCharsets.UTF_8);
+            entries.add(name.equals("MaxSkewSeconds")
+                    ? ReleasePlanFixtures.paramEntry(name, "num", new byte[]{120, 0, 0, 0, 7}) : en);
+        }
+        byte[] longNum = ReleasePlanFixtures.withParamEntries(plan(), entries);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () ->
+                attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID), longNum, "alice"));
+        assertTrue(e.getMessage().contains("is a num of 5 bytes"), e.getMessage());
+    }
+
+    @Test
+    void aPlanThatCouldAuthorizeNewPoliciesIsRefused() {
+        for (String[] models : List.of(new String[]{"Policy:1"}, new String[]{"any"},
+                new String[]{"BasicCustom<ReleaseStep>:BasicCustom<1>", "Policy:1"})) {
+            byte[] authorizer = new org.midgard.models.Policy.Policy(ReleasePlanFixtures.CONTRACT_ID, models,
+                    "the-realms-vvk", org.midgard.models.Policy.ApprovalType.IMPLICIT,
+                    org.midgard.models.Policy.ExecutionType.PUBLIC,
+                    ReleasePlanFixtures.params(PLAN_ID, null), ReleasePlanFixtures.NOT_AFTER).ToBytes();
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () ->
+                    attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID), authorizer, "alice"),
+                    String.join(",", models));
+            assertTrue(e.getMessage().contains("must not be able to authorize new policies"), e.getMessage());
+        }
+        verify(em, never()).persist(any());
+    }
 }

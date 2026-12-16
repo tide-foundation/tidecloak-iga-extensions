@@ -144,51 +144,226 @@ public final class GovernedReleasePlan {
     /** Param types the policy format defines. */
     static final Set<String> KNOWN_PARAM_TYPES = Set.of("str", "num", "bnum", "bln", "byt");
 
-    /** Names and defects found by walking a policy's parameter entries directly. */
-    public record RawParams(List<String> names, List<String> defects) {
+    /**
+     * Names and defects found by walking a policy's parameter entries directly.
+     *
+     * @param defects      defects in any policy (duplicates, unknown types, bad widths, bytes that
+     *                     do not tile, invalid UTF-8)
+     * @param orderDefects names not in ordinal order; a defect for a plan only, since other
+     *                     policies are built in insertion order
+     */
+    public record RawParams(List<String> names, List<String> defects, List<String> orderDefects) {
     }
 
     /**
      * Walk the parameter section (index 6 of dataToVerify) entry by entry, without the Midgard
-     * parser. That parser keeps the LAST of two entries with one name and stops silently at the
-     * first type it does not know, so neither a duplicate nor anything after an unknown type would
-     * be visible in the parsed map. This walk sees every entry.
+     * parser. That parser keeps the LAST of two entries with one name, stops silently at the first
+     * type it does not know (or at a num shorter than 4 bytes), reads only the first 4 bytes of a
+     * longer num, reads a bln as {@code byte[0] == 1}, decodes invalid UTF-8 lossily and ignores
+     * bytes after the last entry. The orks' parser is lax in the same places (ork PM, ork 67d71d618).
+     * This walk sees every entry and reports each of those cases.
      */
     public static RawParams rawParams(byte[] dataToVerify) {
         List<String> names = new ArrayList<>();
         List<String> defects = new ArrayList<>();
+        List<String> orderDefects = new ArrayList<>();
         byte[] section = dataToVerify == null ? null
                 : org.midgard.Serialization.Tools.TryGetValue(dataToVerify, 6);
         if (section == null) {
             defects.add("the policy has no parameter section");
-            return new RawParams(names, defects);
+            return new RawParams(names, defects, orderDefects);
         }
-        if (section.length == 0) return new RawParams(names, defects);
+        if (section.length == 0) return new RawParams(names, defects, orderDefects);
+        List<byte[]> entries = strictEntries(section);
+        if (entries == null) {
+            defects.add("the parameter section has bytes that are not a whole entry");
+            entries = laxEntries(section);
+        }
         Set<String> seen = new HashSet<>();
-        for (int i = 0; ; i++) {
-            byte[] entry = org.midgard.Serialization.Tools.TryGetValue(section, i);
-            if (entry == null) break;
-            byte[] n = org.midgard.Serialization.Tools.TryGetValue(entry, 0);
-            byte[] t = org.midgard.Serialization.Tools.TryGetValue(entry, 1);
-            byte[] v = org.midgard.Serialization.Tools.TryGetValue(entry, 2);
-            if (n == null || t == null || v == null) {
-                defects.add("parameter entry " + i + " is malformed");
-                continue;
+        String previous = null;
+        for (int i = 0; i < entries.size(); i++) {
+            byte[] entry = entries.get(i);
+            List<byte[]> fields = strictEntries(entry);
+            if (fields == null || fields.size() != 3) {
+                defects.add("parameter entry " + i + " is not exactly [name, type, value]");
+                fields = laxEntries(entry);
+                if (fields.size() < 3) continue;
             }
-            String name = new String(n, StandardCharsets.UTF_8);
-            String type = new String(t, StandardCharsets.UTF_8);
+            byte[] n = fields.get(0);
+            byte[] t = fields.get(1);
+            byte[] v = fields.get(2);
+            String name = strictUtf8(n);
+            if (name == null) {
+                name = new String(n, StandardCharsets.UTF_8);
+                defects.add("parameter entry " + i + " has a name that is not valid UTF-8");
+            }
+            String type = strictUtf8(t);
+            if (type == null) type = new String(t, StandardCharsets.UTF_8);
             names.add(name);
             String shown = "'" + truncate(name, 64) + "'";
             if (!seen.add(name)) defects.add("parameter " + shown + " appears more than once");
+            // String.compareTo is UTF-16 code unit order, the same as .NET's ordinal compare.
+            if (previous != null && name.compareTo(previous) < 0) {
+                orderDefects.add("parameter " + shown + " comes after '" + truncate(previous, 64)
+                        + "'; plan parameters must be in ordinal name order");
+            }
+            previous = name;
             if (!KNOWN_PARAM_TYPES.contains(type)) {
                 defects.add("parameter " + shown + " has unknown type '" + truncate(type, 16) + "'");
             } else if (type.equals("num") && v.length != 4) {
                 defects.add("parameter " + shown + " is a num of " + v.length + " bytes, not 4");
-            } else if (type.equals("bln") && v.length != 1) {
-                defects.add("parameter " + shown + " is a bln of " + v.length + " bytes, not 1");
+            } else if (type.equals("bln") && (v.length != 1 || (v[0] != 0 && v[0] != 1))) {
+                defects.add("parameter " + shown + " is a bln that is not the single byte 0 or 1");
+            } else if (type.equals("str") && strictUtf8(v) == null) {
+                defects.add("parameter " + shown + " is a str that is not valid UTF-8");
             }
         }
-        return new RawParams(names, defects);
+        return new RawParams(names, defects, orderDefects);
+    }
+
+    /**
+     * Defects in the policy's framing outside the parameter section: bytes after the last entry
+     * of the outer record, of dataToVerify or of the ModelIds list, and text fields (version,
+     * contract id, ModelIds, key id, approval and execution type) that are not valid UTF-8.
+     */
+    public static List<String> structureDefects(byte[] policyBytes) {
+        List<String> defects = new ArrayList<>();
+        List<byte[]> top = policyBytes == null ? null : strictEntries(policyBytes);
+        if (top == null) {
+            defects.add("the policy has bytes after its last entry");
+            return defects;
+        }
+        if (top.isEmpty()) {
+            defects.add("the policy is empty");
+            return defects;
+        }
+        List<byte[]> dtv = strictEntries(top.get(0));
+        if (dtv == null) {
+            defects.add("the signed part of the policy has bytes after its last entry");
+            return defects;
+        }
+        String[] fieldNames = {"version", "contract id", null, "key id", "approval type", "execution type"};
+        for (int i = 0; i < fieldNames.length && i < dtv.size(); i++) {
+            if (fieldNames[i] != null && strictUtf8(dtv.get(i)) == null) {
+                defects.add("the policy " + fieldNames[i] + " is not valid UTF-8");
+            }
+        }
+        if (dtv.size() > 2) {
+            List<byte[]> models = strictEntries(dtv.get(2));
+            if (models == null) {
+                defects.add("the ModelIds list has bytes after its last entry");
+            } else {
+                for (byte[] m : models) {
+                    if (strictUtf8(m) == null) defects.add("a ModelId is not valid UTF-8");
+                }
+            }
+        }
+        return defects;
+    }
+
+    /** Why re-serialising the policy does not give back its bytes, or null when it does. */
+    public static String roundTripDefect(byte[] policyBytes) {
+        try {
+            if (!java.util.Arrays.equals(Policy.From(policyBytes).ToBytes(), policyBytes)) {
+                return "re-serialising the policy does not reproduce its bytes: some parameters "
+                        + "may not be shown";
+            }
+            return null;
+        } catch (RuntimeException e) {
+            return "re-serialising the policy failed: " + e.getMessage();
+        }
+    }
+
+    /** ModelId that lets a signed policy authorize Policy:1 signs on the orks. */
+    public static final String POLICY_SIGN_MODEL_ID = "Policy:1";
+    /** Wildcard ModelId; the orks accept it, in first position, for any model. */
+    public static final String ANY_MODEL_ID = "any";
+
+    /**
+     * How the policy's ModelIds make it an authorizer for new policies, or null.
+     *
+     * <p>The orks accept any unrevoked, unexpired VVK-signed policy whose ModelIds contain
+     * {@code Policy:1}, or whose first ModelId is {@code any}, as the authorizer of a Policy:1
+     * sign (ork PolicyAuthorizationFlow, per the ork PM). Signing such a policy mints a second
+     * authority beside the realm's admin policy. {@code any} anywhere in the list is reported.</p>
+     */
+    public static String authorizerModelIds(String[] modelIds) {
+        if (modelIds == null) return null;
+        for (String m : modelIds) {
+            if (POLICY_SIGN_MODEL_ID.equals(m)) {
+                return "its ModelIds include '" + POLICY_SIGN_MODEL_ID + "'";
+            }
+            if (ANY_MODEL_ID.equals(m)) {
+                return "its ModelIds include '" + ANY_MODEL_ID + "'";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Every reason these bytes are not an acceptable plan, besides the plan's own content rules:
+     * parameter defects, parameters out of ordinal order, framing defects, a round-trip mismatch,
+     * and ModelIds that would make the plan an authorizer of new policies.
+     */
+    public static List<String> planIntegrityErrors(byte[] policyBytes, Policy parsed) {
+        List<String> errors = new ArrayList<>(structureDefects(policyBytes));
+        if (parsed != null) {
+            RawParams raw = rawParams(parsed.getDataToVerify());
+            errors.addAll(raw.defects());
+            errors.addAll(raw.orderDefects());
+            String authorizer = authorizerModelIds(parsed.getModelIds());
+            if (authorizer != null) {
+                errors.add("a release plan must not be able to authorize new policies, but "
+                        + authorizer);
+            }
+        }
+        String roundTrip = roundTripDefect(policyBytes);
+        if (roundTrip != null) errors.add(roundTrip);
+        return errors;
+    }
+
+    /**
+     * The entries of a TideMemory record, or null unless they tile its bytes exactly. Midgard
+     * writes a record with no entries as zero bytes.
+     */
+    static List<byte[]> strictEntries(byte[] tm) {
+        if (tm == null) return null;
+        if (tm.length == 0) return new ArrayList<>();
+        if (tm.length < 4) return null;
+        List<byte[]> out = new ArrayList<>();
+        int i = 4;
+        while (i < tm.length) {
+            if (tm.length - i < 4) return null;
+            long n = (tm[i] & 0xFFL) | ((tm[i + 1] & 0xFFL) << 8) | ((tm[i + 2] & 0xFFL) << 16)
+                    | ((tm[i + 3] & 0xFFL) << 24);
+            i += 4;
+            if (n > tm.length - i) return null;
+            out.add(java.util.Arrays.copyOfRange(tm, i, i + (int) n));
+            i += (int) n;
+        }
+        return out;
+    }
+
+    /** The entries Midgard's reader would find, stopping at the first that does not fit. */
+    private static List<byte[]> laxEntries(byte[] tm) {
+        List<byte[]> out = new ArrayList<>();
+        for (int i = 0; ; i++) {
+            byte[] e = org.midgard.Serialization.Tools.TryGetValue(tm, i);
+            if (e == null) return out;
+            out.add(e);
+        }
+    }
+
+    /** The bytes as UTF-8, or null when they are not valid UTF-8. */
+    static String strictUtf8(byte[] b) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(b)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
     }
 
     /**

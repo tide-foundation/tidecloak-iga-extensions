@@ -135,24 +135,38 @@ public final class PolicySummary {
         // The raw walk sees every entry; the round-trip shows whether the view is complete.
         GovernedReleasePlan.RawParams raw = GovernedReleasePlan.rawParams(dtv);
         List<String> integrity = new ArrayList<>(raw.defects());
-        try {
-            if (!Arrays.equals(Policy.From(policyBytes).ToBytes(), policyBytes)) {
-                integrity.add("re-serialising the policy does not reproduce its bytes: some "
-                        + "parameters may not be shown");
-            }
-        } catch (RuntimeException e) {
-            integrity.add("re-serialising the policy failed: " + e.getMessage());
-        }
+        integrity.addAll(GovernedReleasePlan.structureDefects(policyBytes));
+        String roundTrip = GovernedReleasePlan.roundTripDefect(policyBytes);
+        if (roundTrip != null) integrity.add(roundTrip);
+
+        // A policy whose ModelIds name Policy:1 or any can, once signed, authorize Policy:1 signs
+        // on the orks beside the realm's admin policy, and approver signatures do not bind which
+        // authorizing policy is used. Signing one mints a new authority over the realm's policies.
+        String authorizer = GovernedReleasePlan.authorizerModelIds(p.getModelIds());
+        s.put("authorizesNewPolicies", authorizer != null);
 
         // A plan is recognised by its name, its parsed PlanKind, or a PlanKind the parser never
         // reached; for a plan every integrity defect is an error, for anything else a warning.
         boolean plan = GovernedReleasePlan.appliesTo(policyName, p)
                 || raw.names().contains(GovernedReleasePlan.P_PLAN_KIND);
-        if (!plan) warnings.addAll(integrity);
+        if (!plan) {
+            warnings.addAll(integrity);
+            if (authorizer != null) {
+                warnings.add(0, "THIS POLICY CAN AUTHORIZE NEW POLICIES: " + authorizer + ". Once "
+                        + "signed, it can approve Policy:1 signs for this realm in place of the "
+                        + "admin policy. Approve only if that is intended.");
+            }
+        }
 
         if (plan) {
             s.put("kind", GovernedReleasePlan.PLAN_KIND);
             List<String> errors = new ArrayList<>(integrity);
+            // Order is a defect for a plan only: other policies are built in insertion order.
+            errors.addAll(raw.orderDefects());
+            if (authorizer != null) {
+                errors.add("a release plan must not be able to authorize new policies, but "
+                        + authorizer);
+            }
             s.put("release", releaseView(p, policyName, errors, warnings));
             if (!errors.isEmpty()) {
                 s.put("errors", errors);

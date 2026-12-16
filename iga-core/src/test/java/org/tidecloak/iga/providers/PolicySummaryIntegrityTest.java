@@ -108,6 +108,126 @@ class PolicySummaryIntegrityTest {
         GovernedReleasePlan.RawParams raw = GovernedReleasePlan.rawParams(dtv);
         assertEquals(GovernedReleasePlan.PLAN_PARAMS, raw.names());
         assertTrue(raw.defects().isEmpty(), raw.defects().toString());
+        assertTrue(raw.orderDefects().isEmpty(), raw.orderDefects().toString());
+        assertTrue(GovernedReleasePlan.structureDefects(plan).isEmpty());
+        assertNull(GovernedReleasePlan.roundTripDefect(plan));
+        assertTrue(GovernedReleasePlan.planIntegrityErrors(plan,
+                org.midgard.models.Policy.Policy.From(plan)).isEmpty());
+    }
+
+    // ---- F-2 (ork PM): where the orks' parser is lax --------------------------------------
+
+    /** The plan with the entry named {@code name} replaced by {@code entry}. */
+    private static byte[] withEntry(String name, byte[] entry) {
+        byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
+        List<byte[]> entries = new ArrayList<>();
+        for (byte[] e : ReleasePlanFixtures.paramEntries(plan)) {
+            String n = new String(org.midgard.Serialization.Tools.GetValue(e, 0));
+            entries.add(n.equals(name) ? entry : e);
+        }
+        return ReleasePlanFixtures.withParamEntries(plan, entries);
+    }
+
+    @Test
+    void aLongNumIsAPlanError() {
+        byte[] b = withEntry(GovernedReleasePlan.P_MAX_SKEW,
+                ReleasePlanFixtures.paramEntry(GovernedReleasePlan.P_MAX_SKEW, "num", new byte[]{120, 0, 0, 0, 9}));
+        assertTrue(error(summary(b, ReleasePlanFixtures.name(PLAN_ID))).contains("is a num of 5 bytes"));
+    }
+
+    @Test
+    void aBlnOtherThanZeroOrOneIsADefect() {
+        byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
+        List<byte[]> entries = new ArrayList<>(ReleasePlanFixtures.paramEntries(plan));
+        entries.add(ReleasePlanFixtures.paramEntry("Zzz", "bln", new byte[]{2}));
+        String e = error(summary(ReleasePlanFixtures.withParamEntries(plan, entries),
+                ReleasePlanFixtures.name(PLAN_ID)));
+        assertTrue(e.contains("'Zzz' is a bln that is not the single byte 0 or 1"), e);
+    }
+
+    @Test
+    void invalidUtf8InAStrIsAPlanError() {
+        // Decoded lossily, 0xC3 0x28 would show as U+FFFD followed by '('.
+        byte[] b = withEntry(GovernedReleasePlan.P_REPO, ReleasePlanFixtures.paramEntry(
+                GovernedReleasePlan.P_REPO, "str", new byte[]{'t', (byte) 0xC3, '('}));
+        String e = error(summary(b, ReleasePlanFixtures.name(PLAN_ID)));
+        assertTrue(e.contains("'Repo' is a str that is not valid UTF-8"), e);
+    }
+
+    @Test
+    void anEntryWithExtraFieldsIsAPlanError() {
+        byte[] extra = org.midgard.Serialization.Tools.CreateTideMemory(
+                "TargetEnv".getBytes(), "str".getBytes(), "staging".getBytes(), "production".getBytes());
+        String e = error(summary(withEntry(GovernedReleasePlan.P_TARGET_ENV, extra),
+                ReleasePlanFixtures.name(PLAN_ID)));
+        assertTrue(e.contains("is not exactly [name, type, value]"), e);
+    }
+
+    @Test
+    void trailingBytesAfterThePolicyAreAPlanError() {
+        byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
+        byte[] trailing = java.util.Arrays.copyOf(plan, plan.length + 3);
+        String e = error(summary(trailing, ReleasePlanFixtures.name(PLAN_ID)));
+        assertTrue(e.contains("the policy has bytes after its last entry"), e);
+    }
+
+    @Test
+    void theStrictWalkRefusesBytesThatDoNotTile() {
+        byte[] tm = org.midgard.Serialization.Tools.CreateTideMemory("a".getBytes(), "b".getBytes());
+        assertEquals(2, GovernedReleasePlan.strictEntries(tm).size());
+        assertNull(GovernedReleasePlan.strictEntries(java.util.Arrays.copyOf(tm, tm.length + 2)));
+        byte[] tooLong = tm.clone();
+        tooLong[tm.length - 5] = 9; // second entry's length now runs past the end
+        assertNull(GovernedReleasePlan.strictEntries(tooLong));
+        assertTrue(GovernedReleasePlan.strictEntries(new byte[0]).isEmpty(), "Midgard's empty record");
+    }
+
+    @Test
+    void outOfOrderParamsAreAPlanErrorOnly() {
+        byte[] plan = ReleasePlanFixtures.planBytes(PLAN_ID);
+        List<byte[]> entries = new ArrayList<>(ReleasePlanFixtures.paramEntries(plan));
+        java.util.Collections.swap(entries, 0, entries.size() - 1);
+        String e = error(summary(ReleasePlanFixtures.withParamEntries(plan, entries),
+                ReleasePlanFixtures.name(PLAN_ID)));
+        assertTrue(e.contains("ordinal name order"), e);
+
+        org.midgard.models.Policy.PolicyParameters p = new org.midgard.models.Policy.PolicyParameters();
+        p.put("Zeta", "1");
+        p.put("Alpha", "2");
+        Map<String, Object> s = summary(ReleasePlanFixtures.plan(p, NOT_BEFORE + 600).ToBytes(), "jit:x");
+        assertNull(error(s));
+        assertTrue(warnings(s).stream().noneMatch(w -> w.contains("order")), warnings(s).toString());
+    }
+
+    // ---- authorizer ModelIds ---------------------------------------------------------------
+
+    private static byte[] withModels(String[] models, org.midgard.models.Policy.PolicyParameters params) {
+        return new org.midgard.models.Policy.Policy(ReleasePlanFixtures.CONTRACT_ID, models, "the-realms-vvk",
+                org.midgard.models.Policy.ApprovalType.IMPLICIT, org.midgard.models.Policy.ExecutionType.PUBLIC,
+                params, NOT_BEFORE + 600).ToBytes();
+    }
+
+    @Test
+    void aPolicyThatCanAuthorizeNewPoliciesIsLoudlyWarned() {
+        org.midgard.models.Policy.PolicyParameters p = new org.midgard.models.Policy.PolicyParameters();
+        p.put("Grant", "x");
+        for (String[] models : List.of(new String[]{"Policy:1"}, new String[]{"any"},
+                new String[]{"Other:1", "Policy:1"})) {
+            Map<String, Object> s = summary(withModels(models, p), "jit:x");
+            assertEquals(true, s.get("authorizesNewPolicies"), String.join(",", models));
+            assertTrue(warnings(s).get(0).startsWith("THIS POLICY CAN AUTHORIZE NEW POLICIES"), warnings(s).toString());
+            assertNull(error(s), "a warning, not an error, outside the plan rules");
+        }
+        Map<String, Object> ordinary = summary(withModels(new String[]{"Other:1"}, p), "jit:x");
+        assertEquals(false, ordinary.get("authorizesNewPolicies"));
+        assertTrue(warnings(ordinary).stream().noneMatch(w -> w.contains("AUTHORIZE")));
+    }
+
+    @Test
+    void aPlanThatCanAuthorizeNewPoliciesIsAPlanError() {
+        Map<String, Object> s = summary(withModels(new String[]{"Policy:1"},
+                ReleasePlanFixtures.params(PLAN_ID, null)), ReleasePlanFixtures.name(PLAN_ID));
+        assertTrue(error(s).contains("must not be able to authorize new policies"), error(s));
     }
 
     // ---- F-3: look-alike characters --------------------------------------------------------
