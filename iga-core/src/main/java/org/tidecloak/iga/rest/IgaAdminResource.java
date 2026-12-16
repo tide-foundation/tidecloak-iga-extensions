@@ -46,6 +46,7 @@ import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.IgaJitPolicyService;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.providers.PolicySummary;
+import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
 import org.tidecloak.iga.replay.EntityVanishedException;
@@ -3104,6 +3105,12 @@ public class IgaAdminResource {
                             + "' is reserved and may not be created or modified via this endpoint"))
                     .build();
         }
+        // A governed-release plan row may only come into existence through the quorum-signed
+        // SIGN_JIT_POLICY commit. This endpoint stores whatever signature it is given, so letting it
+        // write one would skip the quorum and, as plan names are single-use, burn the name.
+        if (GovernedReleasePlan.isGovernedReleaseName(rep.getName().strip())) {
+            return governedReleaseUpsertRefused();
+        }
         if (rep.getPolicy() == null || rep.getPolicy().isBlank()) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", "policy is required"))
@@ -3134,16 +3141,10 @@ public class IgaAdminResource {
         }
         Long expiry = parsedPolicy.getExpiry();
 
-        // governed-release:<PlanId> names are single-use here too, and must equal the PlanId.
-        try {
-            TideAttestor.requireGovernedReleaseNameUsable(session, realm, rep.getName(),
-                    Base64.getDecoder().decode(rep.getPolicy()));
-        } catch (IllegalArgumentException e) {
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", e.getMessage())).build();
-        } catch (IgaConflictException e) {
-            return Response.status(Response.Status.CONFLICT)
-                    .entity(Map.of("error", e.getMessage())).build();
+        // Same rule for a plan filed under any other name: a policy declaring a PlanKind is a
+        // governed-release plan and is only ever installed by the quorum commit.
+        if (GovernedReleasePlan.declaresPlan(parsedPolicy)) {
+            return governedReleaseUpsertRefused();
         }
 
         // A JIT policy's fallback lifetime is bounded by the realm's own access token lifespan.
@@ -3177,6 +3178,14 @@ public class IgaAdminResource {
                 rep.getPolicyData(),
                 expiry);
         return Response.ok(toRolePolicyRepresentation(upserted)).build();
+    }
+
+    private static Response governedReleaseUpsertRefused() {
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(Map.of("error", "GOVERNED_RELEASE_DIRECT_WRITE",
+                        "message", "governed-release plans are installed only by the quorum-approved "
+                                + "commit of a POST jit-policies change request, never by this endpoint"))
+                .build();
     }
 
     /**
