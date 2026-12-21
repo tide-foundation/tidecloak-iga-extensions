@@ -37,11 +37,11 @@ public final class ReleasePlanFixtures {
 
     public static Map<String, String> s1Inputs() {
         Map<String, String> in = new LinkedHashMap<>();
-        in.put("deploy_vms", "false");
-        in.put("kc_version", "26.7.5");
-        in.put("npm_version", "0.14.51");
-        in.put("reset_staging", "true");
+        in.put("dry_run", "false");
+        in.put("pkg_version", "0.1.2");
+        in.put("reset", "true");
         in.put("target", "staging");
+        in.put("tool_version", "1.2.3");
         return in;
     }
 
@@ -54,9 +54,9 @@ public final class ReleasePlanFixtures {
     public static List<GovernedReleasePlan.Step> steps(String planId) {
         String ref = "refs/tags/plan/" + planId;
         return List.of(
-                new GovernedReleasePlan.Step("s1", "S1-build.yml", ref, SHA,
+                new GovernedReleasePlan.Step("s1", "build.yml", ref, SHA,
                         GovernedReleasePlan.inputsSha(s1Inputs()), 2, s1Inputs()),
-                new GovernedReleasePlan.Step("s2", "S2-deploy.yaml", ref, SHA,
+                new GovernedReleasePlan.Step("s2", "deploy.yaml", ref, SHA,
                         GovernedReleasePlan.inputsSha(s2Inputs()), 1, s2Inputs()));
     }
 
@@ -75,7 +75,7 @@ public final class ReleasePlanFixtures {
         v.put(GovernedReleasePlan.P_OWNER, OWNER);
         v.put(GovernedReleasePlan.P_PLAN_ID, planId);
         v.put(GovernedReleasePlan.P_PLAN_KIND, GovernedReleasePlan.PLAN_KIND);
-        v.put(GovernedReleasePlan.P_REPO, "tide-foundation/tidecloak-override");
+        v.put(GovernedReleasePlan.P_REPO, "example-org/example-repo");
         v.put(GovernedReleasePlan.P_STEPS, stepsJson(planId));
         v.put(GovernedReleasePlan.P_TARGET_ENV, "staging");
         v.put(GovernedReleasePlan.P_VVK_KEY, key(3));

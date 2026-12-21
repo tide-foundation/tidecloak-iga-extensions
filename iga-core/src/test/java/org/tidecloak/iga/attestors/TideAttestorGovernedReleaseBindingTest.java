@@ -27,8 +27,11 @@ import org.mockito.quality.Strictness;
 import org.tidecloak.iga.entities.IgaAuthorizationEntity;
 import org.tidecloak.iga.entities.IgaChangeRequestEntity;
 import org.tidecloak.iga.entities.IgaRolePolicyEntity;
+import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.IgaConflictException;
+import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 import org.tidecloak.iga.providers.ReleasePlanFixtures;
+import org.tidecloak.iga.rest.IgaConflictExceptionMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -42,6 +45,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -242,12 +246,31 @@ class TideAttestorGovernedReleaseBindingTest {
         String issued = carrier(planA);
         IgaChangeRequestEntity cr = jitCr(ReleasePlanFixtures.name(PLAN_ID), planB, issued);
 
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.acceptMultiAdminApprovalModel(session, realm, cr, issued, admin));
 
         assertTrue(e.getMessage().contains("frames different policy bytes"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
+        assertEquals("cr-plan", e.getChangeRequestId());
         assertEquals(issued, cr.getRequestModel(), "the stored carrier is untouched");
+        assertEquals("PENDING", cr.getStatus());
         verify(em, never()).persist(any());
+        assertRefusal409(e, PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH);
+    }
+
+    /** What the client sees: a 409 with the code, the CR id and the deny-and-refile guidance. */
+    static void assertRefusal409(PolicyApprovalRefusedException e, String code) {
+        jakarta.ws.rs.core.Response r = IgaConflictExceptionMapper.approvalRefused(e);
+        assertEquals(409, r.getStatus());
+        Map<?, ?> body = (Map<?, ?>) r.getEntity();
+        assertEquals(code, body.get("error"));
+        assertEquals(e.getChangeRequestId(), body.get("changeRequestId"));
+        assertEquals(e.getMessage(), body.get("message"));
+        assertTrue(body.get("remedy").toString().contains("Deny this change request and file it again"),
+                body.toString());
+        assertTrue(body.get("remedy").toString().contains("still PENDING"), body.toString());
+        // The generic mapper, for any path that lets the exception through, gives the same body.
+        assertEquals(body, new IgaConflictExceptionMapper().toResponse(e).getEntity());
     }
 
     @Test
@@ -257,8 +280,9 @@ class TideAttestorGovernedReleaseBindingTest {
         String issued = carrier(plan);
         IgaChangeRequestEntity cr = jitCr(ReleasePlanFixtures.name(PLAN_ID), plan, issued);
 
-        assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.acceptMultiAdminApprovalModel(session, realm, cr, carrier(other), admin));
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
         assertEquals(issued, cr.getRequestModel());
         verify(em, never()).persist(any());
     }
@@ -272,9 +296,10 @@ class TideAttestorGovernedReleaseBindingTest {
         String issued = Base64.getEncoder().encodeToString(carrierBytes(plan, source, false));
         IgaChangeRequestEntity cr = jitCr("jit:grant", plan, issued);
 
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.acceptMultiAdminApprovalModel(session, realm, cr, carrier(plan), admin));
         assertTrue(e.getMessage().contains("same Draft"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
         assertEquals(issued, cr.getRequestModel());
     }
 
@@ -294,13 +319,79 @@ class TideAttestorGovernedReleaseBindingTest {
         byte[] planB = ReleasePlanFixtures.planBytes(PLAN_ID, Map.of("TargetEnv", "production"));
         IgaChangeRequestEntity cr = jitCr(ReleasePlanFixtures.name(PLAN_ID), planB, carrier(planA));
 
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.replaySignJitPolicy(session, realm, cr));
 
         assertTrue(e.getMessage().contains("frames different policy bytes"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
+        assertEquals("PENDING", cr.getStatus());
+        assertEquals(null, cr.getResolvedAt());
+        verify(em, never()).persist(any());
+        verify(em, never()).merge(any());
+        assertRefusal409(e, PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH);
+    }
+
+    // ---- published test keys -------------------------------------------------------------------
+
+    private static final String PUBLISHED_AGENT_KEY = "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ";
+
+    private static byte[] planWithTestKey() {
+        return ReleasePlanFixtures.planBytes(PLAN_ID,
+                Map.of(GovernedReleasePlan.P_AGENT_KEY, PUBLISHED_AGENT_KEY));
+    }
+
+    @Test
+    void aPlanUsingAPublishedTestKeyIsRefusedAtRequestTime() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () ->
+                attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID),
+                        planWithTestKey(), "alice"));
+        assertTrue(e.getMessage().contains("AgentPublicKey is the published test key 'agent'"), e.getMessage());
+        assertTrue(e.getMessage().contains(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS + "=true"), e.getMessage());
+        verify(em, never()).persist(any());
+    }
+
+    @Test
+    void aRealmThatAllowsTestKeysAcceptsThePlan() {
+        when(realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS)).thenReturn("true");
+        IgaChangeRequestEntity cr = attestor.requestJitPolicySignature(session, realm,
+                ReleasePlanFixtures.name(PLAN_ID), planWithTestKey(), "alice");
+        assertEquals(TideAttestor.ACTION_SIGN_JIT_POLICY, cr.getActionType());
+    }
+
+    @Test
+    void anAttributeOtherThanTrueStillRefuses() {
+        when(realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS)).thenReturn("yes");
+        assertThrows(IllegalArgumentException.class, () ->
+                attestor.requestJitPolicySignature(session, realm, ReleasePlanFixtures.name(PLAN_ID),
+                        planWithTestKey(), "alice"));
+    }
+
+    @Test
+    void ordinaryPoliciesAreNotCheckedForTestKeys() {
+        // The test-key rule is a governed-release rule; a non-plan policy is never refused by it.
+        PolicyParameters p = new PolicyParameters();
+        p.put("AgentPublicKey", PUBLISHED_AGENT_KEY);
+        byte[] grant = new Policy("contract-1", new String[]{"BasicCustom<AgentGrant>:BasicCustom<1>"},
+                "the-realms-vvk", ApprovalType.IMPLICIT, ExecutionType.PUBLIC, p,
+                (System.currentTimeMillis() / 1000L) + 3600).ToBytes();
+        assertEquals(null, TideAttestor.publishedTestKeyRefusal(realm, "agent-grant-a", grant));
+    }
+
+    @Test
+    void commitIsRefusedWhenTheRealmNoLongerAllowsTestKeys() throws Exception {
+        // Filed while the realm allowed test keys; the attribute has since been removed.
+        stubVendorKey();
+        byte[] plan = planWithTestKey();
+        IgaChangeRequestEntity cr = jitCr(ReleasePlanFixtures.name(PLAN_ID), plan, carrier(plan));
+
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
+                () -> attestor.replaySignJitPolicy(session, realm, cr));
+        assertEquals(PolicyApprovalRefusedException.PUBLISHED_TEST_KEY, e.getCode());
+        assertNotNull(e.getMessage());
         assertEquals("PENDING", cr.getStatus());
         verify(em, never()).persist(any());
         verify(em, never()).merge(any());
+        assertRefusal409(e, PolicyApprovalRefusedException.PUBLISHED_TEST_KEY);
     }
 
     @Test
@@ -370,7 +461,7 @@ class TideAttestorGovernedReleaseBindingTest {
 
     @Test
     void ordinaryNamesMayStillBeReused() {
-        // Eir renews eir-agent-a weekly under the same name; the single-use rule must not reach it.
+        // An agent grant renewed weekly under the same name: the single-use rule must not reach it.
         stubCommittedRow(new IgaRolePolicyEntity());
         stubApprovedCrCount(3L);
         PolicyParameters p = new PolicyParameters();
@@ -378,6 +469,6 @@ class TideAttestorGovernedReleaseBindingTest {
         byte[] grant = new Policy("contract-1", new String[]{"BasicCustom<AgentGrant>:BasicCustom<1>"},
                 "the-realms-vvk", ApprovalType.IMPLICIT, ExecutionType.PUBLIC, p,
                 (System.currentTimeMillis() / 1000L) + 3600).ToBytes();
-        assertDoesNotThrow(() -> attestor.requestJitPolicySignature(session, realm, "eir-agent-a", grant, "alice"));
+        assertDoesNotThrow(() -> attestor.requestJitPolicySignature(session, realm, "agent-grant-a", grant, "alice"));
     }
 }

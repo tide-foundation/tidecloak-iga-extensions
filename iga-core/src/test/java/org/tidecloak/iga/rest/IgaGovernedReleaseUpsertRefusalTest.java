@@ -81,7 +81,6 @@ class IgaGovernedReleaseUpsertRefusalTest {
 
     @Test
     void aWellFormedPlanUnderItsOwnNameIsRefused() {
-        // Exactly what QA stored with a 200 before this fix.
         assertRefusedWithoutWrite(upsert(ReleasePlanFixtures.name(PLAN_ID),
                 ReleasePlanFixtures.planBytes(PLAN_ID)));
         verify(auth, atLeastOnce()).realm(); // still role-gated first

@@ -23,7 +23,7 @@ import static org.tidecloak.iga.providers.ReleasePlanFixtures.PLAN_ID;
 /**
  * Cases where the summary could show approvers something other than what the orks parse: duplicate
  * or unknown-type params, look-alike characters, shared or published test keys. For a plan each of
- * these is a plan error (published test keys a warning).
+ * these is a plan error (published test keys a warning only where the realm allows test keys).
  */
 @SuppressWarnings("unchecked")
 class PolicySummaryIntegrityTest {
@@ -42,7 +42,7 @@ class PolicySummaryIntegrityTest {
         return (List<String>) s.get("warnings");
     }
 
-    // ---- F-2: what the parser cannot see ---------------------------------------------------
+    // ---- what the parser cannot see ---------------------------------------------------------
 
     @Test
     void aDuplicateParamIsAPlanError() {
@@ -115,7 +115,7 @@ class PolicySummaryIntegrityTest {
                 org.midgard.models.Policy.Policy.From(plan)).isEmpty());
     }
 
-    // ---- F-2 (ork PM): where the orks' parser is lax --------------------------------------
+    // ---- where the orks' parser is lax ------------------------------------------------------
 
     /** The plan with the entry named {@code name} replaced by {@code entry}. */
     private static byte[] withEntry(String name, byte[] entry) {
@@ -230,15 +230,15 @@ class PolicySummaryIntegrityTest {
         assertTrue(error(s).contains("must not be able to authorize new policies"), error(s));
     }
 
-    // ---- F-3: look-alike characters --------------------------------------------------------
+    // ---- look-alike characters -------------------------------------------------------------
 
     @Test
     void nonAsciiInAPlanStrParamIsAPlanError() {
         String[][] cases = {
-                {GovernedReleasePlan.P_REPO, "tide-foundatіon/tidecloak-override"},   // Cyrillic i
+                {GovernedReleasePlan.P_REPO, "example-org/example-repі"},             // Cyrillic i
                 {GovernedReleasePlan.P_TARGET_ENV, "stag​ing"},                      // zero-width space
                 {GovernedReleasePlan.P_OWNER, "11111111-2222-4333-8444-‮555555555555"}, // RTL override
-                {GovernedReleasePlan.P_REPO, "tide-foundation/tidecloak-override\n"},      // control char
+                {GovernedReleasePlan.P_REPO, "example-org/example-repo\n"},          // control char
         };
         for (String[] c : cases) {
             Map<String, Object> s = summary(ReleasePlanFixtures.planBytes(PLAN_ID, Map.of(c[0], c[1])),
@@ -249,7 +249,7 @@ class PolicySummaryIntegrityTest {
         }
     }
 
-    // ---- G-3 / G-10: keys ------------------------------------------------------------------
+    // ---- keys ---------------------------------------------------------------------------------
 
     @Test
     void twoRolesSharingAKeyIsAPlanError() {
@@ -264,39 +264,93 @@ class PolicySummaryIntegrityTest {
         assertTrue(error(s).contains("GatewayPublicKey and VvkPublicKey are the same key"), error(s));
     }
 
+    private static final String PUBLISHED_OTHER_KEY = "0gU2ATbt8FcoQaSTFlJ0HvQSE4K38XCwg-QSaY53wpk";
+
     @Test
-    void aPublishedGardTestKeyIsWarned() {
+    void aPublishedTestKeyIsAPlanErrorByDefault() {
         Map<String, Object> s = summary(ReleasePlanFixtures.planBytes(PLAN_ID,
-                Map.of(GovernedReleasePlan.P_AGENT_KEY, "0gU2ATbt8FcoQaSTFlJ0HvQSE4K38XCwg-QSaY53wpk")),
+                Map.of(GovernedReleasePlan.P_AGENT_KEY, PUBLISHED_OTHER_KEY)),
                 ReleasePlanFixtures.name(PLAN_ID));
+        assertNotNull(error(s), "a realm that does not allow test keys shows an error");
+        assertTrue(error(s).contains("AgentPublicKey is the published test key 'other'"), error(s));
+        assertTrue(error(s).contains(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS + "=true"), error(s));
+        assertFalse(warnings(s).stream().anyMatch(w -> w.contains("published test key")), warnings(s).toString());
+    }
+
+    @Test
+    void aPublishedTestKeyIsOnlyWarnedWhereTheRealmAllowsTestKeys() {
+        Map<String, Object> s = PolicySummary.of(ReleasePlanFixtures.planBytes(PLAN_ID,
+                Map.of(GovernedReleasePlan.P_AGENT_KEY, PUBLISHED_OTHER_KEY)),
+                ReleasePlanFixtures.name(PLAN_ID), id -> "release_step", NOW, true);
         assertNull(error(s), error(s));
-        assertTrue(warnings(s).stream().anyMatch(w -> w.contains("AgentPublicKey is the published gard TEST key 'other'")),
+        assertTrue(warnings(s).stream().anyMatch(w -> w.contains("AgentPublicKey is the published test key 'other'")),
                 warnings(s).toString());
     }
 
-    // ---- the gard release_step vector, end to end ------------------------------------------
+    @Test
+    void theAttributeMustBeTrue() {
+        assertTrue(GovernedReleasePlan.testKeysAllowed("true"));
+        assertTrue(GovernedReleasePlan.testKeysAllowed(" TRUE "));
+        assertFalse(GovernedReleasePlan.testKeysAllowed(null));
+        assertFalse(GovernedReleasePlan.testKeysAllowed(""));
+        assertFalse(GovernedReleasePlan.testKeysAllowed("yes"));
+        assertFalse(GovernedReleasePlan.testKeysAllowed("false"));
+    }
+
+    // ---- the release_step contract vector, end to end ----------------------------------------
 
     /**
-     * Resource {@code gard/release_step.v1.json}: verbatim copy of tide-foundation/gard
-     * {@code contracts/release_step/vectors/release_step.v1.json} at gard commit 0812339,
-     * SHA-256 608b18ea215b4e20ec4f1af5ec82e13ef12506b5c2244661dbeaae012f528531. Its keys are
-     * TEST-ONLY (seeds published in the file).
+     * Resource {@code release_step/release_step.v1.json}: a verbatim copy of the release_step
+     * contract's published test vectors (v1), pinned by its SHA-256 below. Every value in it is a
+     * placeholder (example repo, synthetic plan id and commit), and its keys are TEST-ONLY: their
+     * seeds are published in the file. Re-copy it, and update the hash, when the contract's
+     * vectors change.
      */
-    @Test
-    void theGardVectorPlanSummarisesToTheSameHashesAndFingerprints() throws Exception {
+    private static JsonNode contractVector() throws Exception {
         byte[] raw;
-        try (InputStream in = getClass().getResourceAsStream("/gard/release_step.v1.json")) {
+        try (InputStream in = PolicySummaryIntegrityTest.class.getResourceAsStream(
+                "/release_step/release_step.v1.json")) {
             assertNotNull(in);
             raw = in.readAllBytes();
         }
         assertEquals("608b18ea215b4e20ec4f1af5ec82e13ef12506b5c2244661dbeaae012f528531",
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw)));
-        JsonNode v = new ObjectMapper().readTree(raw);
+        return new ObjectMapper().readTree(raw);
+    }
 
+    @Test
+    void thePublishedTestKeysAreTheVectorsKeys() throws Exception {
+        JsonNode keys = contractVector().get("keys");
+        assertEquals(4, keys.size());
+        java.util.Iterator<Map.Entry<String, JsonNode>> it = keys.fields();
+        while (it.hasNext()) {
+            Map.Entry<String, JsonNode> e = it.next();
+            assertEquals(e.getKey(), GovernedReleasePlan.PUBLISHED_TEST_KEYS.get(e.getValue().textValue()),
+                    e.getKey());
+        }
+        assertEquals(4, GovernedReleasePlan.PUBLISHED_TEST_KEYS.size());
+    }
+
+    @Test
+    void theContractVectorPlanIsAPlanErrorWhereTestKeysAreNotAllowed() throws Exception {
+        JsonNode v = contractVector();
         byte[] unsigned = Base64.getDecoder().decode(v.get("policyUnsigned").textValue());
         String planId = v.get("params").get("PlanId").textValue();
         Map<String, Object> s = PolicySummary.of(unsigned, GovernedReleasePlan.NAME_PREFIX + planId,
                 id -> "release_step", v.get("now").asLong());
+        List<String> errors = (List<String>) s.get("errors");
+        assertNotNull(errors);
+        assertEquals(3, errors.stream().filter(x -> x.contains("published test key")).count(), errors.toString());
+        assertFalse(errors.stream().anyMatch(x -> !x.contains("published test key")), errors.toString());
+    }
+
+    @Test
+    void theContractVectorPlanSummarisesToTheSameHashesAndFingerprints() throws Exception {
+        JsonNode v = contractVector();
+        byte[] unsigned = Base64.getDecoder().decode(v.get("policyUnsigned").textValue());
+        String planId = v.get("params").get("PlanId").textValue();
+        Map<String, Object> s = PolicySummary.of(unsigned, GovernedReleasePlan.NAME_PREFIX + planId,
+                id -> "release_step", v.get("now").asLong(), true);
 
         assertNull(error(s), error(s));
         assertEquals(v.get("policySha256").textValue(), s.get("policySha256"));
@@ -306,9 +360,10 @@ class PolicySummaryIntegrityTest {
             String fp = (String) ((Map<String, Object>) keys.get(role)).get("fingerprint");
             assertEquals(v.get("fingerprints").get(role).textValue(), fp.replace(" ", ""), role);
         }
-        // Its keys are the published test keys: all three are warned, nothing else is.
+        // Its keys are the published test keys and this realm allows them: all three are warned,
+        // nothing else is.
         List<String> w = warnings(s);
-        assertEquals(3, w.stream().filter(x -> x.contains("published gard TEST key")).count(), w.toString());
-        assertFalse(w.stream().anyMatch(x -> !x.contains("published gard TEST key")), w.toString());
+        assertEquals(3, w.stream().filter(x -> x.contains("published test key")).count(), w.toString());
+        assertFalse(w.stream().anyMatch(x -> !x.contains("published test key")), w.toString());
     }
 }

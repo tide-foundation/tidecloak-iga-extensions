@@ -79,25 +79,21 @@ class PolicySummaryTest {
         assertEquals(2, steps.size());
         Map<String, Object> s1 = steps.get(0);
         assertEquals("s1", s1.get("id"));
-        assertEquals("S1-build.yml", s1.get("workflow"));
+        assertEquals("build.yml", s1.get("workflow"));
         assertEquals("refs/tags/plan/" + PLAN_ID, s1.get("ref"));
         assertEquals(ReleasePlanFixtures.SHA, s1.get("commit"));
         assertEquals(2, s1.get("maxAttempts"));
         assertEquals(1, s1.get("maxRetries"));
-        Map<String, Object> pinned = (Map<String, Object>) s1.get("pinned");
-        assertEquals("true", pinned.get("reset_staging"));
-        assertEquals("false", pinned.get("deploy_vms"));
-        assertEquals("0.14.51", pinned.get("npm_version"));
-        assertEquals("26.7.5", pinned.get("kc_version"));
-        assertEquals("staging", ((Map<String, Object>) s1.get("inputs")).get("target"),
-                "the full inputs map is shown as well as the pinned ones");
-        assertEquals(0, ((Map<String, Object>) steps.get(1).get("pinned")).size());
+        // Every input is shown as it is; no input name is singled out by TideCloak.
+        assertEquals(ReleasePlanFixtures.s1Inputs(), s1.get("inputs"));
+        assertFalse(s1.containsKey("pinned"));
+        assertEquals(ReleasePlanFixtures.s2Inputs(), steps.get(1).get("inputs"));
     }
 
     @Test
     void anInputsShaMismatchIsWarnedOnThatStep() {
         String tampered = ReleasePlanFixtures.stepsJson(PLAN_ID)
-                .replace("\"reset_staging\":\"true\"", "\"reset_staging\":\"false\"");
+                .replace("\"reset\":\"true\"", "\"reset\":\"false\"");
         byte[] bytes = ReleasePlanFixtures.planBytes(PLAN_ID, Map.of(GovernedReleasePlan.P_STEPS, tampered));
         Map<String, Object> s = summary(bytes, ReleasePlanFixtures.name(PLAN_ID));
 

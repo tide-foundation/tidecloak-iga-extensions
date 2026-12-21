@@ -23,17 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.tidecloak.iga.providers.ReleasePlanFixtures.PLAN_ID;
 
 /**
- * The shared GARD JCS / inputs_sha vectors, the same file the C# contract tests and the JS verifier
- * tests run against, so the approver summary agrees with what the contract enforces.
+ * The release_step contract's published JCS / inputs_sha vectors, the same vectors the contract's
+ * own tests and the plan verifier run against, so the approver summary agrees with what the
+ * contract enforces.
  *
- * <p>Resource {@code gard/jcs-inputs.v1.json} is a verbatim copy of
- * {@code tide-foundation/gard} {@code vectors/jcs-inputs.v1.json} at commit 0812339,
- * SHA-256 e86c3e3b43b5ea370360884bec0e3fe6bb54582a62394bde329ebca6ae5fd61c. Re-copy it, and update
- * this note, whenever the gard file changes.</p>
+ * <p>Resource {@code release_step/jcs-inputs.v1.json} is a verbatim copy of the published
+ * vectors (v1), pinned by {@link #SOURCE_SHA256}. Every input in it is a placeholder. Re-copy it,
+ * and update the hash, whenever the published vectors change.</p>
  */
-class GardJcsInputVectorsTest {
+class ContractJcsInputVectorsTest {
 
-    private static final String RESOURCE = "/gard/jcs-inputs.v1.json";
+    private static final String RESOURCE = "/release_step/jcs-inputs.v1.json";
     private static final String SOURCE_SHA256 =
             "e86c3e3b43b5ea370360884bec0e3fe6bb54582a62394bde329ebca6ae5fd61c";
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -43,7 +43,7 @@ class GardJcsInputVectorsTest {
 
     @BeforeAll
     static void load() throws Exception {
-        try (InputStream in = GardJcsInputVectorsTest.class.getResourceAsStream(RESOURCE)) {
+        try (InputStream in = ContractJcsInputVectorsTest.class.getResourceAsStream(RESOURCE)) {
             assertNotNull(in, "missing test resource " + RESOURCE);
             raw = in.readAllBytes();
         }
@@ -54,7 +54,7 @@ class GardJcsInputVectorsTest {
     void theCopyIsTheRecordedVersion() throws Exception {
         assertEquals(SOURCE_SHA256, HexFormat.of().formatHex(
                 java.security.MessageDigest.getInstance("SHA-256").digest(raw)),
-                "the vector file differs from the recorded gard copy; re-copy it and update the note");
+                "the vector file differs from the pinned copy; re-copy it and update the hash");
         assertEquals(6, vectors.get("valid").size());
         assertEquals(13, vectors.get("invalid").size());
     }
@@ -126,7 +126,7 @@ class GardJcsInputVectorsTest {
     }
 
     private static String canonicalStepsWith(Map<String, String> inputs) {
-        return GovernedReleasePlan.canonicalSteps(List.of(new GovernedReleasePlan.Step("s1", "S1-build.yml",
+        return GovernedReleasePlan.canonicalSteps(List.of(new GovernedReleasePlan.Step("s1", "build.yml",
                 "refs/tags/plan/" + PLAN_ID, ReleasePlanFixtures.SHA, GovernedReleasePlan.inputsSha(inputs),
                 1, inputs)));
     }
@@ -140,7 +140,7 @@ class GardJcsInputVectorsTest {
         step.put("max", 1);
         step.put("ref", "refs/tags/plan/" + PLAN_ID);
         step.put("sha", ReleasePlanFixtures.SHA);
-        step.put("wf", "S1-build.yml");
+        step.put("wf", "build.yml");
         ArrayNode steps = MAPPER.createArrayNode();
         steps.add(step);
         return steps.toString();

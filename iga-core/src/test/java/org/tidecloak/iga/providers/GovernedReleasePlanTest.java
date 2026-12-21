@@ -42,7 +42,7 @@ class GovernedReleasePlanTest {
     void aPlanFiledOutsideTheNamespaceIsRefused() {
         // The rule applies to the policy as well as the name: a plan cannot dodge it by being filed
         // under an ordinary name.
-        assertNotNull(GovernedReleasePlan.nameBindingError("eir-agent-a", plan(PLAN_ID)));
+        assertNotNull(GovernedReleasePlan.nameBindingError("agent-grant-a", plan(PLAN_ID)));
     }
 
     @Test
@@ -71,10 +71,10 @@ class GovernedReleasePlanTest {
 
     @Test
     void ordinaryNamesAreUntouched() {
-        // Eir renews its grants weekly under the same names; the rules must not reach them.
+        // Agent grants renewed weekly under the same names: the rules must not reach them.
         Policy ordinary = ReleasePlanFixtures.plan(new org.midgard.models.Policy.PolicyParameters(), 1L);
-        assertNull(GovernedReleasePlan.nameBindingError("eir-agent-a", ordinary));
-        assertFalse(GovernedReleasePlan.appliesTo("eir-agent-b-rehearsal", ordinary));
+        assertNull(GovernedReleasePlan.nameBindingError("agent-grant-a", ordinary));
+        assertFalse(GovernedReleasePlan.appliesTo("agent-grant-b-rehearsal", ordinary));
     }
 
     // ---- keys -------------------------------------------------------------------------------
@@ -156,7 +156,7 @@ class GovernedReleasePlanTest {
         List<GovernedReleasePlan.Step> steps = GovernedReleasePlan.parseSteps(json);
         assertEquals(2, steps.size());
         assertEquals("s1", steps.get(0).id());
-        assertEquals("true", steps.get(0).inputs().get("reset_staging"));
+        assertEquals("true", steps.get(0).inputs().get("reset"));
         assertTrue(GovernedReleasePlan.stepWarnings(json, steps, PLAN_ID).isEmpty());
     }
 
@@ -167,17 +167,17 @@ class GovernedReleasePlanTest {
         assertMalformed("must be a JSON array", "{}");
         assertMalformed("is empty", "[]");
         assertMalformed("must be an object", "[1]");
-        assertMalformed("exactly the keys", good.replace("\"wf\":\"S1-build.yml\"", "\"wf\":\"S1-build.yml\",\"x\":\"y\""));
+        assertMalformed("exactly the keys", good.replace("\"wf\":\"build.yml\"", "\"wf\":\"build.yml\",\"x\":\"y\""));
         assertMalformed("exactly the keys", good.replace(",\"max\":2", ""));
         assertMalformed("max must be 1..5", good.replace("\"max\":2", "\"max\":6"));
         assertMalformed("max must be 1..5", good.replace("\"max\":2", "\"max\":0"));
         assertMalformed("max must be an integer", good.replace("\"max\":2", "\"max\":\"2\""));
         assertMalformed("max must be an integer", good.replace("\"max\":2", "\"max\":1.5"));
         assertMalformed("is repeated", good.replace("\"id\":\"s2\"", "\"id\":\"s1\""));
-        assertMalformed(".wf must be", good.replace("S1-build.yml", "../x.sh"));
+        assertMalformed(".wf must be", good.replace("\"build.yml\"", "\"../x.sh\""));
         assertMalformed(".sha must be", good.replaceFirst(ReleasePlanFixtures.SHA, "ABC"));
         assertMalformed(".inputs_sha must be", good.replaceFirst("\"inputs_sha\":\"[^\"]+\"", "\"inputs_sha\":\"short\""));
-        assertMalformed("must be a string", good.replace("\"deploy_vms\":\"false\"", "\"deploy_vms\":false"));
+        assertMalformed("must be a string", good.replace("\"dry_run\":\"false\"", "\"dry_run\":false"));
         assertMalformed("not valid JSON", good.replace("\"id\":\"s1\"", "\"id\":\"s1\",\"id\":\"s9\""));
     }
 
@@ -200,7 +200,7 @@ class GovernedReleasePlanTest {
     @Test
     void anInputsShaThatDoesNotMatchTheInputsIsFlagged() {
         String good = ReleasePlanFixtures.stepsJson(PLAN_ID);
-        String tampered = good.replace("\"reset_staging\":\"true\"", "\"reset_staging\":\"false\"");
+        String tampered = good.replace("\"reset\":\"true\"", "\"reset\":\"false\"");
         List<GovernedReleasePlan.Step> steps = GovernedReleasePlan.parseSteps(tampered);
         Map<Integer, List<String>> w = GovernedReleasePlan.stepWarnings(tampered, steps, PLAN_ID);
         assertTrue(w.get(0).stream().anyMatch(x -> x.contains("inputs_sha MISMATCH")), w.toString());

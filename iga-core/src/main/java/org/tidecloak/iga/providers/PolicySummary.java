@@ -50,6 +50,16 @@ public final class PolicySummary {
      */
     public static void applyToRows(List<Map<String, Object>> rows, String actionType,
                                    Function<String, String> contractNames) {
+        applyToRows(rows, actionType, contractNames, false);
+    }
+
+    /**
+     * As {@link #applyToRows(List, String, Function)}, for a realm that does
+     * ({@code allowTestKeys}) or does not allow published test keys in a plan; see
+     * {@link GovernedReleasePlan#ATTR_ALLOW_TEST_KEYS}.
+     */
+    public static void applyToRows(List<Map<String, Object>> rows, String actionType,
+                                   Function<String, String> contractNames, boolean allowTestKeys) {
         if (rows == null) return;
         boolean jit = ACTION_SIGN_JIT_POLICY.equals(actionType);
         for (Map<String, Object> row : rows) {
@@ -63,7 +73,7 @@ public final class PolicySummary {
             try {
                 byte[] bytes = Base64.getDecoder().decode(b64.toString());
                 summary = of(bytes, name == null ? null : name.toString(), contractNames,
-                        System.currentTimeMillis() / 1000L);
+                        System.currentTimeMillis() / 1000L, allowTestKeys);
             } catch (RuntimeException e) {
                 summary = new LinkedHashMap<>();
                 summary.put("kind", "error");
@@ -82,6 +92,16 @@ public final class PolicySummary {
      */
     public static Map<String, Object> of(byte[] policyBytes, String policyName,
                                          Function<String, String> contractNames, long nowSeconds) {
+        return of(policyBytes, policyName, contractNames, nowSeconds, false);
+    }
+
+    /**
+     * As {@link #of(byte[], String, Function, long)}. With {@code allowTestKeys} false (the
+     * default) a plan key that is a published test key is a plan error; with it true, a warning.
+     */
+    public static Map<String, Object> of(byte[] policyBytes, String policyName,
+                                         Function<String, String> contractNames, long nowSeconds,
+                                         boolean allowTestKeys) {
         Map<String, Object> s = new LinkedHashMap<>();
         List<String> warnings = new ArrayList<>();
 
@@ -167,7 +187,7 @@ public final class PolicySummary {
                 errors.add("a release plan must not be able to authorize new policies, but "
                         + authorizer);
             }
-            s.put("release", releaseView(p, policyName, errors, warnings));
+            s.put("release", releaseView(p, policyName, errors, warnings, allowTestKeys));
             if (!errors.isEmpty()) {
                 s.put("errors", errors);
                 s.put("error", "MALFORMED RELEASE PLAN: " + String.join("; ", errors));
@@ -180,7 +200,7 @@ public final class PolicySummary {
     // ---------------------------------------------------------------------------------------
 
     private static Map<String, Object> releaseView(Policy p, String policyName, List<String> errors,
-                                                   List<String> warnings) {
+                                                   List<String> warnings, boolean allowTestKeys) {
         PolicyParameters params = p.getParams();
         Map<String, Object> r = new LinkedHashMap<>();
 
@@ -247,7 +267,7 @@ public final class PolicySummary {
         keys.put("gateway", key(params, GovernedReleasePlan.P_GATEWAY_KEY, errors));
         keys.put("vvk", key(params, GovernedReleasePlan.P_VVK_KEY, errors));
         r.put("keys", keys);
-        keyCrossChecks(params, errors, warnings);
+        keyCrossChecks(params, errors, warnings, allowTestKeys);
 
         // Steps.
         String stepsJson = str(params, GovernedReleasePlan.P_STEPS, errors);
@@ -266,11 +286,6 @@ public final class PolicySummary {
                     m.put("commit", st.sha());
                     m.put("maxAttempts", st.max());
                     m.put("maxRetries", st.max() - 1);
-                    Map<String, Object> pinned = new LinkedHashMap<>();
-                    for (String k : GovernedReleasePlan.PINNED_INPUTS) {
-                        if (st.inputs().containsKey(k)) pinned.put(k, st.inputs().get(k));
-                    }
-                    m.put("pinned", pinned);
                     m.put("inputs", st.inputs());
                     m.put("inputsSha", st.inputsSha());
                     // Input names/values the contract refuses are plan errors, not warnings.
@@ -294,17 +309,18 @@ public final class PolicySummary {
 
     /**
      * The three keys must be three different keys (one party holding two roles defeats the
-     * separation the plan relies on), and none may be a published gard test key, whose seed is
-     * public. Only keys that decode strictly are compared; bad ones are already errors.
+     * separation the plan relies on). Only keys that decode strictly are compared; bad ones are
+     * already errors. A published test key, whose seed is public, is an error unless the realm
+     * allows test keys, and then a warning.
      */
-    private static void keyCrossChecks(PolicyParameters params, List<String> errors, List<String> warnings) {
-        for (String name : GovernedReleasePlan.PLAN_KEYS) {
-            if (params.get(name) instanceof String s) {
-                String label = GovernedReleasePlan.GARD_TEST_KEYS.get(s);
-                if (label != null) {
-                    warnings.add(name + " is the published gard TEST key '" + label
-                            + "' (its seed is public); never approve this outside a test realm");
-                }
+    private static void keyCrossChecks(PolicyParameters params, List<String> errors, List<String> warnings,
+                                       boolean allowTestKeys) {
+        for (String use : GovernedReleasePlan.publishedTestKeyUses(params)) {
+            if (allowTestKeys) {
+                warnings.add(use + " (its seed is public; this realm allows test keys); never approve "
+                        + "this outside a test realm");
+            } else {
+                errors.add(use + ". " + GovernedReleasePlan.TEST_KEY_REFUSAL);
             }
         }
         errors.addAll(GovernedReleasePlan.sharedKeyErrors(params));

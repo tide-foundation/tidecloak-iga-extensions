@@ -49,6 +49,7 @@ import org.tidecloak.iga.providers.IgaForsetiContractService;
 import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.GovernedReleasePlan;
+import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.replay.IgaReplayExtension;
 
@@ -3017,6 +3018,10 @@ public class TideAttestor implements IgaAttestor {
 
         // governed-release:<PlanId> names are single-use and must equal the plan's PlanId.
         requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+        // A plan naming a published test key is signable by anyone: refused unless the realm
+        // explicitly allows test keys.
+        String testKeys = publishedTestKeyRefusal(realm, policyName, unsignedPolicy);
+        if (testKeys != null) throw new IllegalArgumentException(testKeys);
 
         EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         IgaChangeRequestService service = new IgaChangeRequestService(em, session);
@@ -3087,6 +3092,12 @@ public class TideAttestor implements IgaAttestor {
                 cr.getId(), "commit");
         // Re-checked at commit: the name may have been used since this change request was filed.
         requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+        // Re-checked at commit: the realm may have stopped allowing test keys since it was filed.
+        String testKeys = publishedTestKeyRefusal(realm, policyName, unsignedPolicy);
+        if (testKeys != null) {
+            throw new PolicyApprovalRefusedException(PolicyApprovalRefusedException.PUBLISHED_TEST_KEY,
+                    cr.getId(), "IGA jit-policy commit: " + testKeys);
+        }
         // The authorizing policy the carrier presents must be the realm's admin policy as it is
         // NOW. A carrier presenting any other policy would let the orks judge the admins' dokens
         // against a quorum this realm did not choose.
@@ -3169,7 +3180,8 @@ public class TideAttestor implements IgaAttestor {
      * ({@link IllegalArgumentException}, a 400), and it is single-use: refused when a row with
      * that name is stored, or when an APPROVED change request for it exists, which keeps it
      * refused after the row is deleted or purged at expiry ({@link IgaConflictException}, a 409).
-     * Names outside the namespace (Eir's weekly renewals, for one) are untouched.</p>
+     * Names outside the namespace (an agent grant renewed under the same name each week, say) are
+     * untouched.</p>
      */
     public static void requireGovernedReleaseNameUsable(KeycloakSession session, RealmModel realm,
                                                         String policyName, byte[] unsignedPolicy) {
@@ -3214,6 +3226,32 @@ public class TideAttestor implements IgaAttestor {
     }
 
     /**
+     * Why this realm refuses a governed-release plan that names a published test key, or null.
+     *
+     * <p>A published test key's seed is public, so anyone can sign as that agent, gateway or VVK.
+     * Such a plan is refused unless the realm attribute
+     * {@value GovernedReleasePlan#ATTR_ALLOW_TEST_KEYS} is {@code true}. Policies outside the
+     * governed-release rules, and bytes that do not parse (refused elsewhere), return null.</p>
+     */
+    public static String publishedTestKeyRefusal(RealmModel realm, String policyName,
+                                                 byte[] unsignedPolicy) {
+        if (GovernedReleasePlan.testKeysAllowed(
+                realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS))) {
+            return null;
+        }
+        Policy parsed;
+        try {
+            parsed = Policy.From(unsignedPolicy);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!GovernedReleasePlan.appliesTo(policyName, parsed) || parsed.getParams() == null) return null;
+        List<String> uses = GovernedReleasePlan.publishedTestKeyUses(parsed.getParams());
+        if (uses.isEmpty()) return null;
+        return String.join("; ", uses) + ". " + GovernedReleasePlan.TEST_KEY_REFUSAL;
+    }
+
+    /**
      * Require that a serialized Policy:1 carrier signs exactly {@code policyBytes}.
      *
      * <p>Checks the carrier is a {@code Policy}/{@code 1} request on the {@code Policy:1} flow whose
@@ -3225,24 +3263,24 @@ public class TideAttestor implements IgaAttestor {
                                           String stage) {
         String where = "IGA jit-policy " + stage + ": carrier for CR " + crId;
         if (modelBytes == null || policyBytes == null) {
-            throw new RuntimeException(where + " or its policy bytes are missing");
+            throw carrierMismatch(crId, where + " or its policy bytes are missing");
         }
         String name = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 0));
         String version = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 1));
         String flow = utf8(org.midgard.Serialization.Tools.TryGetValue(modelBytes, 4));
         if (!"Policy".equals(name) || !"1".equals(version) || !POLICY_AUTH_FLOW.equals(flow)) {
-            throw new RuntimeException(where + " is not a Policy:1 policy-sign request");
+            throw carrierMismatch(crId, where + " is not a Policy:1 policy-sign request");
         }
         byte[] draft = org.midgard.Serialization.Tools.TryGetValue(modelBytes, 3);
-        if (draft == null) throw new RuntimeException(where + " has no Draft");
+        if (draft == null) throw carrierMismatch(crId, where + " has no Draft");
         byte[] framed = org.midgard.Serialization.Tools.TryGetValue(draft, 0);
         if (framed == null || !MessageDigest.isEqual(framed, policyBytes)) {
-            throw new RuntimeException(where + " frames different policy bytes than the change "
+            throw carrierMismatch(crId, where + " frames different policy bytes than the change "
                     + "request carries (Draft does not match POLICY_BODY_UNSIGNED)");
         }
         if (org.midgard.Serialization.Tools.TryGetValue(draft, 2) != null
                 || org.midgard.Serialization.Tools.TryGetValue(draft, 3) != null) {
-            throw new RuntimeException(where + " carries Draft fields beyond the policy and its "
+            throw carrierMismatch(crId, where + " carries Draft fields beyond the policy and its "
                     + "contract (a revoke flag or unknown data)");
         }
         byte[] contract = org.midgard.Serialization.Tools.TryGetValue(draft, 1);
@@ -3252,14 +3290,25 @@ public class TideAttestor implements IgaAttestor {
             try {
                 contractId = Policy.From(policyBytes).getContractId();
             } catch (RuntimeException e) {
-                throw new RuntimeException(where + ": the policy bytes do not parse", e);
+                throw carrierMismatch(crId, where + ": the policy bytes do not parse", e);
             }
             if (source == null || contractId == null
                     || !contractId.equalsIgnoreCase(orkContractId(source))) {
-                throw new RuntimeException(where + " uploads a contract that is not the one the "
+                throw carrierMismatch(crId, where + " uploads a contract that is not the one the "
                         + "policy names");
             }
         }
+    }
+
+    private static PolicyApprovalRefusedException carrierMismatch(String crId, String message) {
+        return new PolicyApprovalRefusedException(
+                PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, crId, message);
+    }
+
+    private static PolicyApprovalRefusedException carrierMismatch(String crId, String message,
+                                                                  Throwable cause) {
+        return new PolicyApprovalRefusedException(
+                PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, crId, message, cause);
     }
 
     /** ModelRequest segments an approver's enclave must hand back unchanged, Draft first. */
@@ -3275,7 +3324,8 @@ public class TideAttestor implements IgaAttestor {
      * except the dokens (6), their signatures (7), dynamic data (5) and the authorizer certificate
      * (8) byte-equal, and every doken already stored still present. The enclave only appends a
      * doken and its signature, so anything else changing means the approver signed, or someone
-     * substituted, a different request.
+     * substituted, a different request. Throws {@link PolicyApprovalRefusedException}
+     * ({@code APPROVAL_CARRIER_MISMATCH}).
      */
     static void requireReturnedCarrierExtendsStored(byte[] stored, byte[] returned, String crId) {
         String where = "IGA multiAdmin approval (phase 2): the returned model for CR " + crId;
@@ -3283,7 +3333,7 @@ public class TideAttestor implements IgaAttestor {
             byte[] a = org.midgard.Serialization.Tools.TryGetValue(stored, seg);
             byte[] b = org.midgard.Serialization.Tools.TryGetValue(returned, seg);
             if (a == null || b == null || !MessageDigest.isEqual(a, b)) {
-                throw new RuntimeException(where + " does not carry the same "
+                throw carrierMismatch(crId, where + " does not carry the same "
                         + CARRIER_SEGMENT_NAMES[seg] + " as the carrier this change request issued");
             }
         }
@@ -3298,7 +3348,7 @@ public class TideAttestor implements IgaAttestor {
                 }
             }
             if (!kept) {
-                throw new RuntimeException(where + " drops an admin approval (doken) the stored "
+                throw carrierMismatch(crId, where + " drops an admin approval (doken) the stored "
                         + "carrier already holds");
             }
         }
@@ -3317,14 +3367,18 @@ public class TideAttestor implements IgaAttestor {
         return out;
     }
 
-    /** Require the carrier's authorizing policy (segment 9) to be the realm's current admin policy. */
+    /**
+     * Require the carrier's authorizing policy (segment 9) to be the realm's current admin policy.
+     * Throws {@link PolicyApprovalRefusedException} ({@code ADMIN_POLICY_CHANGED}).
+     */
     static void requireCarrierPresentsAdminPolicy(byte[] carrier, byte[] currentAdminPolicy, String crId) {
         byte[] presented = org.midgard.Serialization.Tools.TryGetValue(carrier, 9);
         if (currentAdminPolicy == null || presented == null
                 || !MessageDigest.isEqual(presented, currentAdminPolicy)) {
-            throw new RuntimeException("IGA jit-policy commit: the carrier for CR " + crId
+            throw new PolicyApprovalRefusedException(PolicyApprovalRefusedException.ADMIN_POLICY_CHANGED,
+                    crId, "IGA jit-policy commit: the carrier for CR " + crId
                     + " does not present the realm's current admin policy as its authorizer (it may "
-                    + "have been re-signed since approval); deny this change request and file it again");
+                    + "have been re-signed since approval)");
         }
     }
 

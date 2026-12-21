@@ -22,6 +22,7 @@ import org.mockito.quality.Strictness;
 import org.tidecloak.iga.entities.IgaAuthorizationEntity;
 import org.tidecloak.iga.entities.IgaChangeRequestEntity;
 import org.tidecloak.iga.entities.IgaRolePolicyEntity;
+import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 import org.tidecloak.iga.providers.ReleasePlanFixtures;
 
 import java.nio.charset.StandardCharsets;
@@ -170,9 +171,10 @@ class TideAttestorCarrierExtensionTest {
     void aDifferentAuthorizingPolicyIsRefused() {
         byte[] stored = carrier(plan(), M0, expiry);
         byte[] swapped = carrier(plan(), "weaker-authoriser".getBytes(StandardCharsets.UTF_8), expiry, "doken-alice");
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> TideAttestor.requireReturnedCarrierExtendsStored(stored, swapped, "cr"));
         assertTrue(e.getMessage().contains("authorizing policy"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
     }
 
     @Test
@@ -187,10 +189,11 @@ class TideAttestorCarrierExtensionTest {
     @Test
     void droppingAStoredDokenIsRefused() {
         byte[] stored = carrier(plan(), M0, expiry, "doken-alice", "doken-bob");
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> TideAttestor.requireReturnedCarrierExtendsStored(stored,
                         carrier(plan(), M0, expiry, "doken-carol"), "cr"));
         assertTrue(e.getMessage().contains("drops an admin approval"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
     }
 
     @Test
@@ -199,10 +202,15 @@ class TideAttestorCarrierExtensionTest {
         IgaChangeRequestEntity cr = jitCr(plan(), issued);
         String returned = b64(carrier(plan(), "weaker-authoriser".getBytes(StandardCharsets.UTF_8), expiry, "doken-alice"));
 
-        assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.acceptMultiAdminApprovalModel(session, realm, cr, returned, admin));
+        assertEquals(PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH, e.getCode());
+        assertEquals("cr-plan", e.getChangeRequestId());
         assertEquals(issued, cr.getRequestModel());
+        assertEquals("PENDING", cr.getStatus());
         verify(em, never()).persist(any());
+        TideAttestorGovernedReleaseBindingTest.assertRefusal409(e,
+                PolicyApprovalRefusedException.APPROVAL_CARRIER_MISMATCH);
     }
 
     @Test
@@ -237,6 +245,22 @@ class TideAttestorCarrierExtensionTest {
                 jitCr(plan(), b64(carrier(plan(), M0, soon))), plan()), "expires within the hour");
     }
 
+    @Test
+    void phase1ReuseStopsAtTheMinimumRemainingLifetime() throws Exception {
+        // Either side of the threshold, with a minute of slack for the clock moving during the test.
+        long now = System.currentTimeMillis() / 1000L;
+        long min = TideAttestor.JIT_CARRIER_REUSE_MIN_SECONDS;
+        assertEquals(3600, min, "the carrier must outlive an approver's enclave session");
+
+        String justLongEnough = b64(carrier(plan(), M0, now + min + 60));
+        assertEquals(justLongEnough, TideAttestor.reusableJitCarrier(session, realm,
+                jitCr(plan(), justLongEnough), plan()), "a minute more than the minimum is reused");
+
+        String justTooShort = b64(carrier(plan(), M0, now + min - 60));
+        assertNull(TideAttestor.reusableJitCarrier(session, realm,
+                jitCr(plan(), justTooShort), plan()), "a minute less than the minimum is rebuilt");
+    }
+
     // ---- commit: the carrier must present the current admin policy ---------------------------
 
     @Test
@@ -248,21 +272,28 @@ class TideAttestorCarrierExtensionTest {
         stubAdminPolicy("re-signed-admin-policy".getBytes(StandardCharsets.UTF_8));
 
         IgaChangeRequestEntity cr = jitCr(plan(), b64(carrier(plan(), M0, expiry, "doken-alice")));
-        RuntimeException e = assertThrows(RuntimeException.class,
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
                 () -> attestor.replaySignJitPolicy(session, realm, cr));
         assertTrue(e.getMessage().contains("current admin policy"), e.getMessage());
+        assertEquals(PolicyApprovalRefusedException.ADMIN_POLICY_CHANGED, e.getCode());
         assertEquals("PENDING", cr.getStatus());
+        assertNull(cr.getResolvedAt());
+        verify(em, never()).persist(any());
+        TideAttestorGovernedReleaseBindingTest.assertRefusal409(e,
+                PolicyApprovalRefusedException.ADMIN_POLICY_CHANGED);
     }
 
     @Test
     void commitPresentingTheCurrentAdminPolicyPassesTheCheck() {
         assertDoesNotThrow(() -> TideAttestor.requireCarrierPresentsAdminPolicy(
                 carrier(plan(), M0, expiry), M0, "cr"));
-        assertThrows(RuntimeException.class, () -> TideAttestor.requireCarrierPresentsAdminPolicy(
-                carrier(plan(), M0, expiry), null, "cr"), "a realm with no admin policy");
+        PolicyApprovalRefusedException e = assertThrows(PolicyApprovalRefusedException.class,
+                () -> TideAttestor.requireCarrierPresentsAdminPolicy(carrier(plan(), M0, expiry), null, "cr"),
+                "a realm with no admin policy");
+        assertEquals(PolicyApprovalRefusedException.ADMIN_POLICY_CHANGED, e.getCode());
     }
 
-    // ---- F-2 at request time ---------------------------------------------------------------------
+    // ---- plan integrity at request time ---------------------------------------------------------------------
 
     @Test
     void aPlanHidingItsPlanKindIsRefusedWhateverItsName() {
@@ -325,7 +356,7 @@ class TideAttestorCarrierExtensionTest {
                 {"AgentPublicKey", "VvkPublicKey"},
                 {"GatewayPublicKey", "VvkPublicKey"}};
         for (String[] pair : pairs) {
-            // Non-test keys: the shared key is fixture key 9, not a published gard key.
+            // Non-test keys: the shared key is fixture key 9, not a published test key.
             Map<String, Object> overrides = new LinkedHashMap<>();
             overrides.put(pair[0], ReleasePlanFixtures.key(9));
             overrides.put(pair[1], ReleasePlanFixtures.key(9));
@@ -340,13 +371,16 @@ class TideAttestorCarrierExtensionTest {
     }
 
     @Test
-    void aPlanUsingAPublishedTestKeyIsStillAccepted() {
-        // The test-key match stays a summary warning, not a request refusal.
+    void aPublishedTestKeyIsARealmRuleNotAnIntegrityDefect() {
+        // Refused by the realm's test-key rule (see TideAttestorGovernedReleaseBindingTest), which a
+        // test realm may lift; the plan's bytes themselves are well formed.
         Map<String, Object> overrides = new LinkedHashMap<>();
         overrides.put("AgentPublicKey", "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ");
         byte[] withTestKey = ReleasePlanFixtures.planBytes(PLAN_ID, overrides);
         assertTrue(org.tidecloak.iga.providers.GovernedReleasePlan.planIntegrityErrors(withTestKey,
                 org.midgard.models.Policy.Policy.From(withTestKey)).isEmpty());
+        assertTrue(TideAttestor.publishedTestKeyRefusal(realm, ReleasePlanFixtures.name(PLAN_ID), withTestKey)
+                .contains("published test key 'agent'"));
     }
 
     @Test

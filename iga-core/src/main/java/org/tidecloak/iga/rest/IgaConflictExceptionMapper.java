@@ -6,6 +6,7 @@ import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
+import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -32,6 +33,9 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
     public Response toResponse(IgaConflictException ex) {
         if (ex instanceof GovernedReleaseNameUsedException used) {
             return nameUsed(used);
+        }
+        if (ex instanceof PolicyApprovalRefusedException refused) {
+            return approvalRefused(refused);
         }
         if (ex.getExistingChangeRequestId() == null) {
             // A conflict that is not about a pending change request: its own message is the
@@ -67,6 +71,23 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
         body.put("error", GovernedReleaseNameUsedException.ERROR);
         body.put("policyName", ex.getPolicyName());
         body.put("message", ex.getMessage());
+        return Response.status(Response.Status.CONFLICT)
+                .entity(body)
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * 409 with the refusal's code ({@code APPROVAL_CARRIER_MISMATCH}, {@code ADMIN_POLICY_CHANGED}
+     * or {@code PUBLISHED_TEST_KEY}), the change request id, the refusal's own message and what to do
+     * next. The one body for these refusals at phase 2 and at commit.
+     */
+    public static Response approvalRefused(PolicyApprovalRefusedException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.getCode());
+        body.put("changeRequestId", ex.getChangeRequestId());
+        body.put("message", ex.getMessage());
+        body.put("remedy", PolicyApprovalRefusedException.REMEDY);
         return Response.status(Response.Status.CONFLICT)
                 .entity(body)
                 .type(MediaType.APPLICATION_JSON)

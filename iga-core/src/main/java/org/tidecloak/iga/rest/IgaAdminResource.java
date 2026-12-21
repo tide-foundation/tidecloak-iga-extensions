@@ -1013,6 +1013,14 @@ public class IgaAdminResource {
             // so nothing was applied and the CR stays PENDING.
             log.infof("IGA commit refused (CR %s): %s", cr.getId(), used.getMessage());
             return IgaConflictExceptionMapper.nameUsed(used);
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // SIGN_JIT_POLICY commit: the carrier does not frame the rows' policy, presents an
+            // admin policy that is no longer the realm's, or the plan names a published test key
+            // the realm does not allow. Every such check runs before any signing or write, so
+            // nothing was applied and the CR stays PENDING.
+            log.infof("IGA commit refused (CR %s, %s): %s", cr.getId(), refused.getCode(),
+                    refused.getMessage());
+            return IgaConflictExceptionMapper.approvalRefused(refused);
         } catch (IgaMapperConflictException mc) {
             // Layer-C guard (IgaReplayDispatcher): a governed ADD/UPDATE_PROTOCOL_MAPPER would
             // leave the client/scope with two active access-token mappers writing the same claim
@@ -1593,6 +1601,12 @@ public class IgaAdminResource {
         boolean recorded;
         try {
             recorded = tide.acceptMultiAdminApprovalModel(session, realm, cr, requestModel, admin);
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // The returned carrier does not frame this change request's policy or does not extend
+            // the issued carrier. Checked before anything is written: no approval is recorded.
+            log.infof("IGA multiAdmin approval (phase 2) refused (CR %s, %s): %s", id,
+                    refused.getCode(), refused.getMessage());
+            return IgaConflictExceptionMapper.approvalRefused(refused);
         } catch (ForbiddenException fe) {
             // Approver-role gate refused this admin for this CR (raised inside record()).
             return Response.status(Response.Status.FORBIDDEN)
@@ -1779,6 +1793,10 @@ public class IgaAdminResource {
             // approver re-hitting Authorize on a now-at-quorum CR applies it.
             try {
                 tide.acceptMultiAdminApprovalModel(session, realm, cr, requestModel, admin);
+            } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+                log.infof("IGA approve (multiAdmin phase 2) refused (CR %s, %s): %s", id,
+                        refused.getCode(), refused.getMessage());
+                return IgaConflictExceptionMapper.approvalRefused(refused);
             } catch (ForbiddenException fe) {
                 return Response.status(Response.Status.FORBIDDEN)
                         .entity(Map.of("error", "FORBIDDEN_APPROVER_ROLE",
@@ -2636,6 +2654,15 @@ public class IgaAdminResource {
             outcome.put("httpStatus", 403);
             String msg = fe.getMessage();
             if (msg != null) outcome.put("message", msg);
+            return outcome;
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // A SIGN_JIT_POLICY commit refusal (carrier, admin policy or test keys), raised before
+            // any signing or write: reported per CR with the same code the single-CR commit uses.
+            outcome.put("status", "REJECTED");
+            outcome.put("error", refused.getCode());
+            outcome.put("httpStatus", 409);
+            outcome.put("message", refused.getMessage());
+            outcome.put("remedy", org.tidecloak.iga.providers.PolicyApprovalRefusedException.REMEDY);
             return outcome;
         } catch (org.tidecloak.iga.attestors.FramingBatchException fbe) {
             // NOT a per-CR outcome. The carrier's frozen bytes do not describe the state this
@@ -3926,7 +3953,9 @@ public class IgaAdminResource {
         // could describe different bytes from the ones being approved.
         try {
             PolicySummary.applyToRows(rep.getRows(), cr.getActionType(),
-                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId));
+                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId),
+                    GovernedReleasePlan.testKeysAllowed(
+                            realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS)));
         } catch (Exception ignored) {
         }
         long authCount = service.countAuthorizations(cr.getId());

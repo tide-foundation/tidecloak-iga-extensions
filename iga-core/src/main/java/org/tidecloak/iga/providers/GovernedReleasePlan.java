@@ -64,10 +64,6 @@ public final class GovernedReleasePlan {
             P_AGENT_KEY, P_GATEWAY_KEY, P_MAX_SKEW, P_NOT_AFTER, P_NOT_BEFORE, P_OWNER,
             P_PLAN_ID, P_PLAN_KIND, P_REPO, P_STEPS, P_TARGET_ENV, P_VVK_KEY);
 
-    /** Inputs that change what a step does to an environment; shown separately to approvers. */
-    public static final List<String> PINNED_INPUTS =
-            List.of("reset_staging", "deploy_vms", "npm_version", "kc_version");
-
     /** Exactly the keys of one Steps element, in JCS order. */
     static final List<String> STEP_KEYS =
             List.of("id", "inputs", "inputs_sha", "max", "ref", "sha", "wf");
@@ -160,7 +156,7 @@ public final class GovernedReleasePlan {
      * parser. That parser keeps the LAST of two entries with one name, stops silently at the first
      * type it does not know (or at a num shorter than 4 bytes), reads only the first 4 bytes of a
      * longer num, reads a bln as {@code byte[0] == 1}, decodes invalid UTF-8 lossily and ignores
-     * bytes after the last entry. The orks' parser is lax in the same places (ork PM, ork 67d71d618).
+     * bytes after the last entry. The orks' policy parser is lax in the same places.
      * This walk sees every entry and reports each of those cases.
      */
     public static RawParams rawParams(byte[] dataToVerify) {
@@ -284,7 +280,7 @@ public final class GovernedReleasePlan {
      *
      * <p>The orks accept any unrevoked, unexpired VVK-signed policy whose ModelIds contain
      * {@code Policy:1}, or whose first ModelId is {@code any}, as the authorizer of a Policy:1
-     * sign (ork PolicyAuthorizationFlow, per the ork PM). Signing such a policy mints a second
+     * sign (the orks' Policy:1 authorization flow). Signing such a policy mints a second
      * authority beside the realm's admin policy. {@code any} anywhere in the list is reported.</p>
      */
     public static String authorizerModelIds(String[] modelIds) {
@@ -429,17 +425,50 @@ public final class GovernedReleasePlan {
     // ---------------------------------------------------------------------------------------
 
     /**
-     * The published gard TEST keys. Their seeds are public (SHA-256 of
-     * {@code "gard-test-only:<label>"}), so a plan naming one is signable by anyone. Copied from
-     * tide-foundation/gard {@code contracts/release_step/vectors/release_step.v1.json}
-     * ({@code keys.agent/gateway/vvk/other}), gard commit 0812339, file SHA-256
-     * 608b18ea215b4e20ec4f1af5ec82e13ef12506b5c2244661dbeaae012f528531.
+     * The test keys published with the release_step contract's test vectors (the {@code keys}
+     * object of {@code release_step.v1.json}: agent, gateway, vvk, other), keyed by their
+     * base64url text. Their seeds are published alongside them, so anyone can sign as any of
+     * them. The same file is copied under the test resources, and a test checks that these four
+     * keys are the ones it publishes.
      */
-    public static final Map<String, String> GARD_TEST_KEYS = Map.of(
+    public static final Map<String, String> PUBLISHED_TEST_KEYS = Map.of(
             "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ", "agent",
             "iSjboATPJt3doGanR6Mjmp5ZnrLt1zYnyFi1kVo9mnE", "gateway",
             "6J404viBWsEfjOpcOU07FYOmDoLkkNlqrWklYdzXdyQ", "vvk",
             "0gU2ATbt8FcoQaSTFlJ0HvQSE4K38XCwg-QSaY53wpk", "other");
+
+    /**
+     * Realm attribute that lets a governed-release plan name a published test key. Unset, or
+     * anything but {@code true}, refuses such a plan at request and at commit and makes each use an
+     * error in the summary; {@code true} keeps each use as a summary warning only. For test realms.
+     */
+    public static final String ATTR_ALLOW_TEST_KEYS = "iga.governedRelease.allowTestKeys";
+
+    /** Why a plan naming a published test key is refused; appended to the list of uses. */
+    public static final String TEST_KEY_REFUSAL = "A published test key's seed is public, so anyone "
+            + "can sign as it. Such a plan is refused unless the realm attribute "
+            + ATTR_ALLOW_TEST_KEYS + "=true allows test keys (test realms only)";
+
+    /** True when the {@link #ATTR_ALLOW_TEST_KEYS} value allows published test keys. */
+    public static boolean testKeysAllowed(String attributeValue) {
+        return attributeValue != null && "true".equalsIgnoreCase(attributeValue.strip());
+    }
+
+    /**
+     * One entry per plan key that is a published test key, e.g.
+     * {@code "AgentPublicKey is the published test key 'other'"}; empty when none is.
+     */
+    public static List<String> publishedTestKeyUses(PolicyParameters params) {
+        List<String> out = new ArrayList<>();
+        if (params == null) return out;
+        for (String name : PLAN_KEYS) {
+            if (params.get(name) instanceof String s) {
+                String label = PUBLISHED_TEST_KEYS.get(s);
+                if (label != null) out.add(name + " is the published test key '" + label + "'");
+            }
+        }
+        return out;
+    }
 
     /**
      * Strictly decode a key param: base64url without padding, exactly 43 characters, 32 bytes,
