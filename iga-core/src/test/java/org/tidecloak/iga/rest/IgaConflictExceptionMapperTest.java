@@ -46,6 +46,19 @@ class IgaConflictExceptionMapperTest {
     }
 
     @Test
+    void aUsedPlanNameKeepsItsOwnMessage() {
+        Response resp = mapper.toResponse(new org.tidecloak.iga.providers.GovernedReleaseNameUsedException(
+                "governed-release:x", "governed-release plan names are single-use; 'governed-release:x' is already committed"));
+        assertEquals(409, resp.getStatus());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = assertInstanceOf(Map.class, resp.getEntity());
+        assertEquals("GOVERNED_RELEASE_NAME_USED", body.get("error"));
+        assertEquals("governed-release:x", body.get("policyName"));
+        assertTrue(String.valueOf(body.get("message")).contains("single-use"));
+        assertTrue(!body.containsKey("conflictingChangeRequestId"));
+    }
+
+    @Test
     void aRefusedPolicyApprovalIsA409WithItsCodeAndTheRemedy() {
         org.tidecloak.iga.providers.PolicyApprovalRefusedException ex =
                 new org.tidecloak.iga.providers.PolicyApprovalRefusedException(

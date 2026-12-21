@@ -4,6 +4,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 
@@ -30,6 +31,9 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
 
     @Override
     public Response toResponse(IgaConflictException ex) {
+        if (ex instanceof GovernedReleaseNameUsedException used) {
+            return nameUsed(used);
+        }
         if (ex instanceof PolicyApprovalRefusedException refused) {
             return approvalRefused(refused);
         }
@@ -58,9 +62,25 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
     }
 
     /**
-     * 409 with the refusal's code ({@code APPROVAL_CARRIER_MISMATCH} or {@code ADMIN_POLICY_CHANGED}),
-     * the change request id, the refusal's own message and what to do next. The one body for these
-     * refusals at phase 2 and at commit.
+     * 409 {@code GOVERNED_RELEASE_NAME_USED} with the refusal's own message and the policy name.
+     * The one body for a used plan name, whichever path refused it (request, commit or any
+     * other caller that lets the exception reach this mapper).
+     */
+    public static Response nameUsed(GovernedReleaseNameUsedException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", GovernedReleaseNameUsedException.ERROR);
+        body.put("policyName", ex.getPolicyName());
+        body.put("message", ex.getMessage());
+        return Response.status(Response.Status.CONFLICT)
+                .entity(body)
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * 409 with the refusal's code ({@code APPROVAL_CARRIER_MISMATCH}, {@code ADMIN_POLICY_CHANGED}
+     * or {@code PUBLISHED_TEST_KEY}), the change request id, the refusal's own message and what to do
+     * next. The one body for these refusals at phase 2 and at commit.
      */
     public static Response approvalRefused(PolicyApprovalRefusedException ex) {
         Map<String, Object> body = new LinkedHashMap<>();

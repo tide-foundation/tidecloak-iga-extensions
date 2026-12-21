@@ -176,4 +176,23 @@ class IgaJitPolicyChangeRequestRestTest {
         Map<String, Object> s = summaryOf((IgaChangeRequestRepresentation) r.getEntity());
         assertEquals(PLAN_ID, ((Map<String, Object>) s.get("release")).get("planId"));
     }
+
+    @Test
+    void theSummaryFollowsTheRealmsTestKeyAttribute() throws Exception {
+        byte[] withTestKey = ReleasePlanFixtures.planBytes(PLAN_ID,
+                Map.of(GovernedReleasePlan.P_AGENT_KEY, "2gFi45x0sNwlwEr_tXpQyxNEZvcLeVzqrwEuPUt_UvQ"));
+        stubList(jitCr(withTestKey, null));
+
+        Map<String, Object> refused = summaryOf(resource.listChangeRequests("APPROVED").get(0));
+        assertNotNull(refused.get("error"), "test keys are a plan error by default");
+        assertTrue(refused.get("error").toString().contains("published test key 'agent'"),
+                refused.get("error").toString());
+
+        when(realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS)).thenReturn("true");
+        Map<String, Object> allowed = summaryOf(resource.listChangeRequests("APPROVED").get(0));
+        assertNull(allowed.get("error"), String.valueOf(allowed.get("error")));
+        assertTrue(((List<String>) allowed.get("warnings")).stream()
+                        .anyMatch(w -> w.contains("published test key 'agent'")),
+                String.valueOf(allowed.get("warnings")));
+    }
 }

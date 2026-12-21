@@ -46,6 +46,7 @@ import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.IgaJitPolicyService;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.providers.PolicySummary;
+import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
 import org.tidecloak.iga.replay.EntityVanishedException;
@@ -1006,10 +1007,17 @@ public class IgaAdminResource {
                             "entityId", ev.getEntityId(),
                             "realmId", ev.getRealmId()))
                     .build();
+        } catch (org.tidecloak.iga.providers.GovernedReleaseNameUsedException used) {
+            // SIGN_JIT_POLICY re-checks a governed-release name at commit: it may have been used
+            // since this change request was filed. The check runs before any signing or write,
+            // so nothing was applied and the CR stays PENDING.
+            log.infof("IGA commit refused (CR %s): %s", cr.getId(), used.getMessage());
+            return IgaConflictExceptionMapper.nameUsed(used);
         } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
-            // SIGN_JIT_POLICY commit: the carrier does not frame the rows' policy, or presents an
-            // admin policy that is no longer the realm's. Every such check runs before any signing
-            // or write, so nothing was applied and the CR stays PENDING.
+            // SIGN_JIT_POLICY commit: the carrier does not frame the rows' policy, presents an
+            // admin policy that is no longer the realm's, or the plan names a published test key
+            // the realm does not allow. Every such check runs before any signing or write, so
+            // nothing was applied and the CR stays PENDING.
             log.infof("IGA commit refused (CR %s, %s): %s", cr.getId(), refused.getCode(),
                     refused.getMessage());
             return IgaConflictExceptionMapper.approvalRefused(refused);
@@ -2648,7 +2656,7 @@ public class IgaAdminResource {
             if (msg != null) outcome.put("message", msg);
             return outcome;
         } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
-            // A SIGN_JIT_POLICY commit refusal (carrier or admin policy), raised before
+            // A SIGN_JIT_POLICY commit refusal (carrier, admin policy or test keys), raised before
             // any signing or write: reported per CR with the same code the single-CR commit uses.
             outcome.put("status", "REJECTED");
             outcome.put("error", refused.getCode());
@@ -3155,6 +3163,12 @@ public class IgaAdminResource {
                             + "' is reserved and may not be created or modified via this endpoint"))
                     .build();
         }
+        // A governed-release plan row may only come into existence through the quorum-signed
+        // SIGN_JIT_POLICY commit. This endpoint stores whatever signature it is given, so letting it
+        // write one would skip the quorum and, as plan names are single-use, burn the name.
+        if (GovernedReleasePlan.isGovernedReleaseName(rep.getName().strip())) {
+            return governedReleaseUpsertRefused();
+        }
         if (rep.getPolicy() == null || rep.getPolicy().isBlank()) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", "policy is required"))
@@ -3184,6 +3198,13 @@ public class IgaAdminResource {
                     .build();
         }
         Long expiry = parsedPolicy.getExpiry();
+
+        // Same rule for a plan filed under any other name: a policy declaring a PlanKind is a
+        // governed-release plan and is only ever installed by the quorum commit.
+        if (GovernedReleasePlan.declaresPlan(parsedPolicy)
+                || GovernedReleasePlan.rawDeclaresPlan(Base64.getDecoder().decode(rep.getPolicy()))) {
+            return governedReleaseUpsertRefused();
+        }
 
         // A JIT policy's fallback lifetime is bounded by the realm's own access token lifespan.
         // MaxJitLifetimeSeconds lives INSIDE the signed policy and cannot be corrected here, so the
@@ -3216,6 +3237,14 @@ public class IgaAdminResource {
                 rep.getPolicyData(),
                 expiry);
         return Response.ok(toRolePolicyRepresentation(upserted)).build();
+    }
+
+    private static Response governedReleaseUpsertRefused() {
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(Map.of("error", "GOVERNED_RELEASE_DIRECT_WRITE",
+                        "message", "governed-release plans are installed only by the quorum-approved "
+                                + "commit of a POST jit-policies change request, never by this endpoint"))
+                .build();
     }
 
     /**
@@ -3316,6 +3345,8 @@ public class IgaAdminResource {
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", e.getMessage())).build();
+        } catch (org.tidecloak.iga.providers.GovernedReleaseNameUsedException e) {
+            return IgaConflictExceptionMapper.nameUsed(e);
         } catch (IgaConflictException e) {
             java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
             body.put("error", e.getMessage());
@@ -3922,7 +3953,9 @@ public class IgaAdminResource {
         // could describe different bytes from the ones being approved.
         try {
             PolicySummary.applyToRows(rep.getRows(), cr.getActionType(),
-                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId));
+                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId),
+                    GovernedReleasePlan.testKeysAllowed(
+                            realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS)));
         } catch (Exception ignored) {
         }
         long authCount = service.countAuthorizations(cr.getId());
