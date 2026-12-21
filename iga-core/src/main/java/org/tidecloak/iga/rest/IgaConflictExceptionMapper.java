@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 import org.tidecloak.iga.providers.IgaConflictException;
+import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -29,6 +30,20 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
 
     @Override
     public Response toResponse(IgaConflictException ex) {
+        if (ex instanceof PolicyApprovalRefusedException refused) {
+            return approvalRefused(refused);
+        }
+        if (ex.getExistingChangeRequestId() == null) {
+            // A conflict that is not about a pending change request: its own message is the
+            // only accurate description.
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("error", "CONFLICT");
+            body.put("message", ex.getMessage());
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(body)
+                    .type(MediaType.APPLICATION_JSON)
+                    .build();
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", "PENDING_CHANGE_REQUEST_CONFLICT");
         body.put("conflictingChangeRequestId", ex.getExistingChangeRequestId());
@@ -36,6 +51,23 @@ public class IgaConflictExceptionMapper implements ExceptionMapper<IgaConflictEx
                 + " for this entity (change request " + ex.getExistingChangeRequestId()
                 + "). Resolve or deny it before requesting this change.");
 
+        return Response.status(Response.Status.CONFLICT)
+                .entity(body)
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+    }
+
+    /**
+     * 409 with the refusal's code ({@code APPROVAL_CARRIER_MISMATCH} or {@code ADMIN_POLICY_CHANGED}),
+     * the change request id, the refusal's own message and what to do next. The one body for these
+     * refusals at phase 2 and at commit.
+     */
+    public static Response approvalRefused(PolicyApprovalRefusedException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.getCode());
+        body.put("changeRequestId", ex.getChangeRequestId());
+        body.put("message", ex.getMessage());
+        body.put("remedy", PolicyApprovalRefusedException.REMEDY);
         return Response.status(Response.Status.CONFLICT)
                 .entity(body)
                 .type(MediaType.APPLICATION_JSON)

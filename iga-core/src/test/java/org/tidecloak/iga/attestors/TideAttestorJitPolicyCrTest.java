@@ -153,6 +153,8 @@ class TideAttestorJitPolicyCrTest {
                 attestor.requestJitPolicySignature(session, realm, POLICY_NAME, jitPolicyBytes(), "sasha"));
 
         assertTrue(e.getMessage().contains("cr-already-pending"), e.getMessage());
+        assertEquals("cr-already-pending", e.getExistingChangeRequestId(),
+                "the pending CR's id, not the sentence, is the conflicting id");
         verify(em, never()).persist(any());
     }
 }
