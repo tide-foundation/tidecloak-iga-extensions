@@ -227,6 +227,19 @@
             <version>6.2.19.Final</version>
             <scope>test</scope>
         </dependency>
+        <!--
+          In-memory database for the JPQL tests (attestors.IgaJpqlQueriesTest), which run the real queries
+          through Hibernate so a query that does not parse fails a unit test instead of a live 500.
+          Hibernate ORM itself arrives (provided) through keycloak-model-jpa, at the version
+          Keycloak 26.7.5's Quarkus BOM pins (7.2.25.Final). H2 2.4.240 is the h2.version in the
+          Keycloak 26.7.5 parent pom. Test scope only.
+        -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.4.240</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

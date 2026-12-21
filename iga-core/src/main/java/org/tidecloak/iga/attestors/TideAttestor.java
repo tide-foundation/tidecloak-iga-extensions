@@ -46,7 +46,9 @@ import org.tidecloak.iga.providers.IgaAuthorizerService;
 import org.tidecloak.iga.entities.IgaForsetiContractEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaForsetiContractService;
+import org.tidecloak.iga.providers.GovernedReleaseNameUsedException;
 import org.tidecloak.iga.providers.IgaConflictException;
+import org.tidecloak.iga.providers.GovernedReleasePlan;
 import org.tidecloak.iga.providers.PolicyApprovalRefusedException;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.replay.IgaReplayExtension;
@@ -3014,6 +3016,13 @@ public class TideAttestor implements IgaAttestor {
             throw new IllegalArgumentException("the reserved " + TIDE_REALM_ADMIN_POLICY_KEY
                     + " policy may not be written through the JIT path");
 
+        // governed-release:<PlanId> names are single-use and must equal the plan's PlanId.
+        requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+        // A plan naming a published test key is signable by anyone: refused unless the realm
+        // explicitly allows test keys.
+        String testKeys = publishedTestKeyRefusal(realm, policyName, unsignedPolicy);
+        if (testKeys != null) throw new IllegalArgumentException(testKeys);
+
         EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         IgaChangeRequestService service = new IgaChangeRequestService(em, session);
 
@@ -3081,6 +3090,14 @@ public class TideAttestor implements IgaAttestor {
         // stored below would hold bytes the quorum never approved. Checked before any signing.
         requireCarrierBindsPolicy(java.util.Base64.getDecoder().decode(carrier), unsignedPolicy,
                 cr.getId(), "commit");
+        // Re-checked at commit: the name may have been used since this change request was filed.
+        requireGovernedReleaseNameUsable(session, realm, policyName, unsignedPolicy);
+        // Re-checked at commit: the realm may have stopped allowing test keys since it was filed.
+        String testKeys = publishedTestKeyRefusal(realm, policyName, unsignedPolicy);
+        if (testKeys != null) {
+            throw new PolicyApprovalRefusedException(PolicyApprovalRefusedException.PUBLISHED_TEST_KEY,
+                    cr.getId(), "IGA jit-policy commit: " + testKeys);
+        }
         // The authorizing policy the carrier presents must be the realm's admin policy as it is
         // NOW. A carrier presenting any other policy would let the orks judge the admins' dokens
         // against a quorum this realm did not choose.
@@ -3153,6 +3170,85 @@ public class TideAttestor implements IgaAttestor {
             throw new RuntimeException("IGA jit-policy commit failed for realm " + realm.getName()
                     + " (CR " + cr.getId() + "): " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Refuse a policy name the governed-release rules do not allow.
+     *
+     * <p>Applies to a {@code governed-release:} name (any case) and to any policy declaring a
+     * {@code PlanKind}. The name must be exactly {@code governed-release:<PlanId>}
+     * ({@link IllegalArgumentException}, a 400), and it is single-use: refused when a row with
+     * that name is stored, or when an APPROVED change request for it exists, which keeps it
+     * refused after the row is deleted or purged at expiry ({@link IgaConflictException}, a 409).
+     * Names outside the namespace (an agent grant renewed under the same name each week, say) are
+     * untouched.</p>
+     */
+    public static void requireGovernedReleaseNameUsable(KeycloakSession session, RealmModel realm,
+                                                        String policyName, byte[] unsignedPolicy) {
+        Policy parsed;
+        try {
+            parsed = Policy.From(unsignedPolicy);
+        } catch (RuntimeException e) {
+            parsed = null;
+        }
+        boolean rawPlan = GovernedReleasePlan.rawDeclaresPlan(unsignedPolicy);
+        if (!GovernedReleasePlan.appliesTo(policyName, parsed) && !rawPlan) return;
+        if (rawPlan && !GovernedReleasePlan.declaresPlan(parsed)) {
+            // A PlanKind entry the parser never reached (behind an unknown type or a malformed
+            // entry): the plan is hiding from every rule that reads the parsed params.
+            throw new IllegalArgumentException("the policy carries a PlanKind parameter that cannot be "
+                    + "parsed (an unknown type or malformed entry precedes it)");
+        }
+        // A plan must parse to exactly its own bytes: no duplicate or unknown-type params, exact
+        // num/bln widths, strict UTF-8, no trailing bytes, params in ordinal order. The orks'
+        // parser is lax in each of these places, so otherwise the approvers' summary and the
+        // orks could read different plans. A plan must also not be an authorizer of new policies.
+        if (parsed != null) {
+            List<String> defects = GovernedReleasePlan.planIntegrityErrors(unsignedPolicy, parsed);
+            if (!defects.isEmpty()) {
+                throw new IllegalArgumentException("malformed governed-release plan: "
+                        + String.join("; ", defects));
+            }
+        }
+        String error = GovernedReleasePlan.nameBindingError(policyName, parsed);
+        if (error != null) throw new IllegalArgumentException(error);
+
+        EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+        if (new IgaRolePolicyService(em).findByRealmAndName(realm.getId(), policyName) != null) {
+            throw new GovernedReleaseNameUsedException(policyName, "governed-release plan names are "
+                    + "single-use; '" + policyName + "' is already committed");
+        }
+        if (new IgaChangeRequestService(em, session).hasApproved(realm.getId(),
+                ENTITY_TYPE_JIT_POLICY, jitPolicyEntityId(policyName))) {
+            throw new GovernedReleaseNameUsedException(policyName, "governed-release plan names are "
+                    + "single-use; '" + policyName + "' was already approved and committed once");
+        }
+    }
+
+    /**
+     * Why this realm refuses a governed-release plan that names a published test key, or null.
+     *
+     * <p>A published test key's seed is public, so anyone can sign as that agent, gateway or VVK.
+     * Such a plan is refused unless the realm attribute
+     * {@value GovernedReleasePlan#ATTR_ALLOW_TEST_KEYS} is {@code true}. Policies outside the
+     * governed-release rules, and bytes that do not parse (refused elsewhere), return null.</p>
+     */
+    public static String publishedTestKeyRefusal(RealmModel realm, String policyName,
+                                                 byte[] unsignedPolicy) {
+        if (GovernedReleasePlan.testKeysAllowed(
+                realm.getAttribute(GovernedReleasePlan.ATTR_ALLOW_TEST_KEYS))) {
+            return null;
+        }
+        Policy parsed;
+        try {
+            parsed = Policy.From(unsignedPolicy);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!GovernedReleasePlan.appliesTo(policyName, parsed) || parsed.getParams() == null) return null;
+        List<String> uses = GovernedReleasePlan.publishedTestKeyUses(parsed.getParams());
+        if (uses.isEmpty()) return null;
+        return String.join("; ", uses) + ". " + GovernedReleasePlan.TEST_KEY_REFUSAL;
     }
 
     /**
