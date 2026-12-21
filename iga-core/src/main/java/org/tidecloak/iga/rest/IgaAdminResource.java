@@ -45,6 +45,7 @@ import org.tidecloak.iga.providers.IgaLicensingDraftService;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.IgaJitPolicyService;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
+import org.tidecloak.iga.providers.PolicySummary;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
 import org.tidecloak.iga.replay.EntityVanishedException;
@@ -3914,6 +3915,14 @@ public class IgaAdminResource {
         rep.setResolvedBy(cr.getResolvedBy());
         try {
             rep.setRows(service.parseRows(cr.getRowsJson()));
+        } catch (Exception ignored) {
+        }
+        // The readable policy summary is computed HERE, from the policy bytes in the rows, on every
+        // read. Any stored POLICY_SUMMARY is dropped first: rows are editable, so a stored summary
+        // could describe different bytes from the ones being approved.
+        try {
+            PolicySummary.applyToRows(rep.getRows(), cr.getActionType(),
+                    contractId -> TideAttestor.contractNameForOrkId(session, realm, contractId));
         } catch (Exception ignored) {
         }
         long authCount = service.countAuthorizations(cr.getId());
