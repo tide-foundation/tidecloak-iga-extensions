@@ -3325,6 +3325,28 @@ public class TideAttestor implements IgaAttestor {
         return b == null ? null : new String(b, StandardCharsets.UTF_8);
     }
 
+    /**
+     * The local name of the contract the orks know as {@code orkId} (the SHA-512 of its
+     * source), or null when no stored contract matches. For the read-time policy summary.
+     */
+    public static String contractNameForOrkId(KeycloakSession session, RealmModel realm,
+                                              String orkId) {
+        if (orkId == null || orkId.isBlank()) return null;
+        try {
+            EntityManager em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+            for (IgaForsetiContractEntity contract : new IgaForsetiContractService(em).listByRealm(realm.getId())) {
+                String source = contract.getContractCode();
+                if (source == null || source.isBlank()) continue;
+                if (orkId.equalsIgnoreCase(orkContractId(source))) {
+                    return contract.getName() == null ? contract.getId() : contract.getName();
+                }
+            }
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** A stable 36-char key for a policy name, so it fits ENTITY_ID and still dedups per policy. */
     static String jitPolicyEntityId(String policyName) {
         return java.util.UUID.nameUUIDFromBytes(
