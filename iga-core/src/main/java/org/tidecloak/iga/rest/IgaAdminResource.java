@@ -827,6 +827,16 @@ public class IgaAdminResource {
                     .build();
         }
 
+        // A DELETE_ROLE must not commit while the role is still mapped to a user. Covers
+        // grants approved after the delete was filed.
+        if (roleStillAssigned(cr)) {
+            return Response.status(Response.Status.PRECONDITION_FAILED)
+                    .entity(Map.of(
+                            "error", "ROLE_STILL_ASSIGNED",
+                            "message", "The role is still assigned to a user, group or composite."))
+                    .build();
+        }
+
         // Fail-closed ordering gate for the multiAdmin threshold flip: a
         // REGEN_ADMIN_POLICY commit writes IGA_ROLE_POLICY.threshold 1->2 (the
         // tide-realm-admin admin-count bump), which instantly RE-GATES every
@@ -2487,6 +2497,13 @@ public class IgaAdminResource {
             return outcome;
         }
 
+        // Same live check as the per-CR commit: a DELETE_ROLE with the role still mapped is held back.
+        if (roleStillAssigned(cr)) {
+            outcome.put("status", "REJECTED");
+            outcome.put("error", "ROLE_STILL_ASSIGNED");
+            return outcome;
+        }
+
         // Fail-closed quorum floor, the bulk twin of the gate in commitResolvedLocked. The bulk
         // drain has its own inline commit body and does not run that pipeline, so without this a
         // batched revoke could still strand the realm below its own threshold, the exact shape of
@@ -4013,6 +4030,35 @@ public class IgaAdminResource {
             this.blocked = blocked;
             this.reason = reason;
         }
+    }
+
+    /**
+     * True when a DELETE_ROLE's role is still referenced by a user, group or composite.
+     * This catches grants approved after the delete was filed. Other action types return false.
+     */
+    private boolean roleStillAssigned(IgaChangeRequestEntity cr) {
+        if (!"DELETE_ROLE".equals(cr.getActionType())) {
+            return false;
+        }
+        EntityManager em = getEm();
+        for (Map<String, Object> row : new IgaChangeRequestService(em, session).parseRows(cr.getRowsJson())) {
+            Object roleId = row.get("ROLE_ID");
+            if (roleId == null) {
+                continue;
+            }
+            for (String jpql : List.of(
+                    "SELECT COUNT(urm) FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId",
+                    "SELECT COUNT(c) FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId",
+                    "SELECT COUNT(g) FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId")) {
+                Long count = em.createQuery(jpql, Long.class)
+                        .setParameter("roleId", roleId.toString())
+                        .getSingleResult();
+                if (count > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

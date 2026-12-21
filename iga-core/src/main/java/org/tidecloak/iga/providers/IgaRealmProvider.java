@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 /**
  * Extends JpaRealmProvider to intercept group/role/client creation and mutations
@@ -244,12 +245,25 @@ public class IgaRealmProvider extends JpaRealmProvider {
      */
     private void recordAndThrow(RealmModel realm, String entityType, String entityId,
                                  String actionType, List<Map<String, Object>> rows) {
+        recordAndThrow(realm, entityType, entityId, actionType, rows, null);
+    }
+
+    /**
+     * As {@link #recordAndThrow(RealmModel, String, String, String, List)}, but
+     * {@code prerequisites} runs first, in the same job transaction, and returns the
+     * CR ids the new CR must wait for ({@code dependsOn}). It may also file CRs of its
+     * own. If it throws, nothing is persisted.
+     */
+    private void recordAndThrow(RealmModel realm, String entityType, String entityId,
+                                 String actionType, List<Map<String, Object>> rows,
+                                 BiFunction<EntityManager, IgaChangeRequestService, List<String>> prerequisites) {
         String[] crIdHolder = new String[1];
         KeycloakModelUtils.runJobInTransaction(igaSession.getKeycloakSessionFactory(), newSession -> {
             RealmModel newRealm = newSession.realms().getRealm(realm.getId());
             EntityManager newEm = newSession.getProvider(JpaConnectionProvider.class).getEntityManager();
             IgaChangeRequestService newService = new IgaChangeRequestService(newEm, newSession);
-            crIdHolder[0] = newService.create(newRealm, entityType, entityId, actionType, rows, null).getId();
+            List<String> dependsOn = prerequisites == null ? null : prerequisites.apply(newEm, newService);
+            crIdHolder[0] = newService.create(newRealm, entityType, entityId, actionType, rows, null, dependsOn).getId();
         });
         igaSession.getTransactionManager().setRollbackOnly();
         throw new IgaPendingApprovalException(crIdHolder[0], entityType, actionType);
@@ -1089,11 +1103,74 @@ public class IgaRealmProvider extends JpaRealmProvider {
                 row.put("CLIENT_ROLE", role.isClientRole());
                 row.put("CONTAINER_ID", role.getContainerId());
                 row.put("REALM_ID", realm.getId());
-                recordAndThrow(realm, "ROLE", role.getId(), "DELETE_ROLE", List.of(row));
+                // Unwind every direct reference first. DELETE_ROLE waits on those CRs.
+                recordAndThrow(realm, "ROLE", role.getId(), "DELETE_ROLE", List.of(row),
+                        (em, service) -> fileUnassignments(em, service, realm, role));
                 return false; // unreachable
             }
         }
         return super.removeRole(role);
+    }
+
+    /** One CR a DELETE_ROLE must wait for. */
+    private record Unassign(String entityType, String entityId, String actionType,
+                            List<Map<String, Object>> rows) {}
+
+    /**
+     * File the CRs that unwind every direct reference to {@code role}: a REVOKE_ROLES per
+     * user, a REMOVE_COMPOSITE per parent composite, and a GROUP_REVOKE_ROLES per group.
+     * Returns their ids for the DELETE_ROLE to depend on. An identical pending CR is
+     * reused. If an entity has any other pending CR, throw a conflict before filing anything.
+     */
+    private List<String> fileUnassignments(EntityManager em, IgaChangeRequestService service,
+                                           RealmModel realm, RoleModel role) {
+        String roleId = role.getId();
+        List<Unassign> plan = new ArrayList<>();
+        for (String userId : idsOf(em, "SELECT urm.user.id FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId", roleId)) {
+            plan.add(new Unassign("USER", userId, "REVOKE_ROLES",
+                    List.of(Map.of("USER_ID", userId, "ROLE_ID", roleId))));
+        }
+        for (String parentId : idsOf(em, "SELECT c.parentRole.id FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId", roleId)) {
+            plan.add(new Unassign("ROLE", parentId, "REMOVE_COMPOSITE",
+                    List.of(Map.of("COMPOSITE", parentId, "CHILD_ROLE", roleId))));
+        }
+        for (String groupId : idsOf(em, "SELECT g.group.id FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId", roleId)) {
+            plan.add(new Unassign("GROUP", groupId, "GROUP_REVOKE_ROLES",
+                    List.of(Map.of("GROUP", groupId, "ROLE", roleId))));
+        }
+        // Pass 1: check every entity first, so a conflict files nothing.
+        List<IgaChangeRequestEntity> dups = new ArrayList<>();
+        for (Unassign u : plan) {
+            IgaChangeRequestEntity dup = service.findDuplicatePending(
+                    realm.getId(), u.entityType(), u.entityId(), u.actionType(), u.rows());
+            List<IgaChangeRequestEntity> pending = em.createNamedQuery(
+                            "IgaChangeRequest.findPendingByEntity", IgaChangeRequestEntity.class)
+                    .setParameter("realmId", realm.getId())
+                    .setParameter("entityType", u.entityType())
+                    .setParameter("entityId", u.entityId())
+                    .getResultList();
+            for (IgaChangeRequestEntity other : pending) {
+                if (dup == null || !other.getId().equals(dup.getId())) {
+                    throw new IgaConflictException(other.getId());
+                }
+            }
+            dups.add(dup);
+        }
+        // Pass 2: reuse identical pending CRs, file the rest.
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < plan.size(); i++) {
+            Unassign u = plan.get(i);
+            IgaChangeRequestEntity dup = dups.get(i);
+            ids.add(dup != null ? dup.getId()
+                    : service.create(realm, u.entityType(), u.entityId(), u.actionType(), u.rows(), null).getId());
+        }
+        return ids;
+    }
+
+    private static List<String> idsOf(EntityManager em, String jpql, String roleId) {
+        @SuppressWarnings("unchecked")
+        List<String> ids = em.createQuery(jpql).setParameter("roleId", roleId).getResultList();
+        return ids;
     }
 
     @Override
