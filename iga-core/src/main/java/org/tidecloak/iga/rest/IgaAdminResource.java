@@ -968,6 +968,11 @@ public class IgaAdminResource {
                     .build();
         }
 
+        Response noCarrier = jitPolicyCarrierMissing(cr);
+        if (noCarrier != null) {
+            return noCarrier;
+        }
+
         String finalAttestation = attestor.combineFinal(session, cr, all);
         // ADOPT_* actions are handled by the extension router; every
         // other action type falls through to the dispatcher (whose tail also
@@ -1000,6 +1005,13 @@ public class IgaAdminResource {
                             "entityId", ev.getEntityId(),
                             "realmId", ev.getRealmId()))
                     .build();
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // SIGN_JIT_POLICY commit: the carrier does not frame the rows' policy, or presents an
+            // admin policy that is no longer the realm's. Every such check runs before any signing
+            // or write, so nothing was applied and the CR stays PENDING.
+            log.infof("IGA commit refused (CR %s, %s): %s", cr.getId(), refused.getCode(),
+                    refused.getMessage());
+            return IgaConflictExceptionMapper.approvalRefused(refused);
         } catch (IgaMapperConflictException mc) {
             // Layer-C guard (IgaReplayDispatcher): a governed ADD/UPDATE_PROTOCOL_MAPPER would
             // leave the client/scope with two active access-token mappers writing the same claim
@@ -1371,6 +1383,26 @@ public class IgaAdminResource {
     }
 
     /**
+     * 409 NO_APPROVAL_CARRIER for a SIGN_JIT_POLICY change request that has no phase-1 carrier,
+     * or null. Its commit is the Policy:1 quorum sign over that carrier, so without one (a
+     * Tideless realm, or one whose admins never opened the approval) the replay could only throw,
+     * which surfaced as a 500. Refused here, before anything is applied: the CR stays PENDING.
+     */
+    static Response jitPolicyCarrierMissing(IgaChangeRequestEntity cr) {
+        if (!TideAttestor.ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) return null;
+        String carrier = cr.getRequestModel();
+        if (carrier != null && !carrier.isBlank()) return null;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "NO_APPROVAL_CARRIER");
+        body.put("changeRequestId", cr.getId());
+        body.put("message", "Change request " + cr.getId() + " has no approval-model carrier, so the "
+                + "JIT policy cannot be Policy:1-signed. Signing a policy needs a Tide realm in "
+                + "multiAdmin mode and the admins' approvals in the enclave. Nothing was applied; "
+                + "the change request is still PENDING.");
+        return Response.status(Response.Status.CONFLICT).entity(body).build();
+    }
+
+    /**
      * Convert a fail-closed framing-batch refusal into a 409, roll the commit back, and clear
      * the group's carriers OUT OF BAND so the invalidation survives that rollback (the same
      * separate-transaction device the capture path uses to persist a change request through
@@ -1560,6 +1592,12 @@ public class IgaAdminResource {
         boolean recorded;
         try {
             recorded = tide.acceptMultiAdminApprovalModel(session, realm, cr, requestModel, admin);
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // The returned carrier does not frame this change request's policy or does not extend
+            // the issued carrier. Checked before anything is written: no approval is recorded.
+            log.infof("IGA multiAdmin approval (phase 2) refused (CR %s, %s): %s", id,
+                    refused.getCode(), refused.getMessage());
+            return IgaConflictExceptionMapper.approvalRefused(refused);
         } catch (ForbiddenException fe) {
             // Approver-role gate refused this admin for this CR (raised inside record()).
             return Response.status(Response.Status.FORBIDDEN)
@@ -1746,6 +1784,10 @@ public class IgaAdminResource {
             // approver re-hitting Authorize on a now-at-quorum CR applies it.
             try {
                 tide.acceptMultiAdminApprovalModel(session, realm, cr, requestModel, admin);
+            } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+                log.infof("IGA approve (multiAdmin phase 2) refused (CR %s, %s): %s", id,
+                        refused.getCode(), refused.getMessage());
+                return IgaConflictExceptionMapper.approvalRefused(refused);
             } catch (ForbiddenException fe) {
                 return Response.status(Response.Status.FORBIDDEN)
                         .entity(Map.of("error", "FORBIDDEN_APPROVER_ROLE",
@@ -2604,6 +2646,15 @@ public class IgaAdminResource {
             String msg = fe.getMessage();
             if (msg != null) outcome.put("message", msg);
             return outcome;
+        } catch (org.tidecloak.iga.providers.PolicyApprovalRefusedException refused) {
+            // A SIGN_JIT_POLICY commit refusal (carrier or admin policy), raised before
+            // any signing or write: reported per CR with the same code the single-CR commit uses.
+            outcome.put("status", "REJECTED");
+            outcome.put("error", refused.getCode());
+            outcome.put("httpStatus", 409);
+            outcome.put("message", refused.getMessage());
+            outcome.put("remedy", org.tidecloak.iga.providers.PolicyApprovalRefusedException.REMEDY);
+            return outcome;
         } catch (org.tidecloak.iga.attestors.FramingBatchException fbe) {
             // NOT a per-CR outcome. The carrier's frozen bytes do not describe the state this
             // batch is committing, and earlier members of the batch are already applied in this
@@ -2659,6 +2710,17 @@ public class IgaAdminResource {
         IgaChangeRequestEntity cr = em.find(IgaChangeRequestEntity.class, id);
         if (cr == null || !realm.getId().equals(cr.getRealmId())) {
             return Response.status(Response.Status.NOT_FOUND).build();
+        }
+
+        // A policy-signature request carries the exact bytes the quorum signs. Rewriting them in
+        // place would let a single admin swap the policy under a request others are reviewing, so
+        // such a request is immutable: deny it and file a new one.
+        if (TideAttestor.ACTION_SIGN_JIT_POLICY.equals(cr.getActionType())) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", "POLICY_ROWS_IMMUTABLE",
+                            "message", "the policy of a " + TideAttestor.ACTION_SIGN_JIT_POLICY
+                                    + " change request cannot be edited; deny it and file a new one"))
+                    .build();
         }
 
         List<Map<String, Object>> newRows = (List<Map<String, Object>>) body.get("rows");
@@ -3254,8 +3316,12 @@ public class IgaAdminResource {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", e.getMessage())).build();
         } catch (IgaConflictException e) {
-            return Response.status(Response.Status.CONFLICT)
-                    .entity(Map.of("error", e.getMessage())).build();
+            java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("error", e.getMessage());
+            if (e.getExistingChangeRequestId() != null) {
+                body.put("conflictingChangeRequestId", e.getExistingChangeRequestId());
+            }
+            return Response.status(Response.Status.CONFLICT).entity(body).build();
         }
     }
 

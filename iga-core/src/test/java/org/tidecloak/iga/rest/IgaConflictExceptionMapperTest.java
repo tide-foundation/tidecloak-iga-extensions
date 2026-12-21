@@ -46,6 +46,35 @@ class IgaConflictExceptionMapperTest {
     }
 
     @Test
+    void aRefusedPolicyApprovalIsA409WithItsCodeAndTheRemedy() {
+        org.tidecloak.iga.providers.PolicyApprovalRefusedException ex =
+                new org.tidecloak.iga.providers.PolicyApprovalRefusedException(
+                        org.tidecloak.iga.providers.PolicyApprovalRefusedException.ADMIN_POLICY_CHANGED,
+                        "cr-7", "the carrier does not present the realm's current admin policy");
+        Response resp = mapper.toResponse(ex);
+        assertEquals(409, resp.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, resp.getMediaType());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = assertInstanceOf(Map.class, resp.getEntity());
+        assertEquals("ADMIN_POLICY_CHANGED", body.get("error"));
+        assertEquals("cr-7", body.get("changeRequestId"));
+        assertEquals("the carrier does not present the realm's current admin policy", body.get("message"));
+        assertTrue(String.valueOf(body.get("remedy")).contains("Deny this change request and file it again"));
+        assertTrue(!body.containsKey("conflictingChangeRequestId"));
+        assertEquals(body, IgaConflictExceptionMapper.approvalRefused(ex).getEntity());
+    }
+
+    @Test
+    void aConflictWithNoChangeRequestKeepsItsOwnMessage() {
+        Response resp = mapper.toResponse(new IgaConflictException("some other conflict", null));
+        assertEquals(409, resp.getStatus());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = assertInstanceOf(Map.class, resp.getEntity());
+        assertEquals("CONFLICT", body.get("error"));
+        assertEquals("some other conflict", body.get("message"));
+    }
+
+    @Test
     void responseIsJson() {
         Response resp = mapper.toResponse(new IgaConflictException("any-cr-id"));
         assertEquals(MediaType.APPLICATION_JSON_TYPE, resp.getMediaType());
