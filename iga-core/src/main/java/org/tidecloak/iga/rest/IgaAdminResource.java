@@ -61,9 +61,11 @@ import jakarta.persistence.TypedQuery;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -833,7 +835,7 @@ public class IgaAdminResource {
             return Response.status(Response.Status.PRECONDITION_FAILED)
                     .entity(Map.of(
                             "error", "ROLE_STILL_ASSIGNED",
-                            "message", "The role is still assigned to a user, group or composite."))
+                            "message", "The role is still assigned to a user, group, composite or scope."))
                     .build();
         }
 
@@ -4033,29 +4035,50 @@ public class IgaAdminResource {
     }
 
     /**
-     * True when a DELETE_ROLE's role is still referenced by a user, group or composite.
+     * True when a DELETE_ROLE's role, or any role of a DELETE_CLIENT's client, is still
+     * referenced by a user, group, composite or scope allowlist.
      * This catches grants approved after the delete was filed. Other action types return false.
      */
     private boolean roleStillAssigned(IgaChangeRequestEntity cr) {
-        if (!"DELETE_ROLE".equals(cr.getActionType())) {
+        String action = cr.getActionType();
+        if (!"DELETE_ROLE".equals(action) && !"DELETE_CLIENT".equals(action)) {
             return false;
         }
-        EntityManager em = getEm();
-        for (Map<String, Object> row : new IgaChangeRequestService(em, session).parseRows(cr.getRowsJson())) {
-            Object roleId = row.get("ROLE_ID");
-            if (roleId == null) {
-                continue;
+        Set<String> roleIds = new HashSet<>();
+        String ownClientId = null;
+        List<Map<String, Object>> rows = new IgaChangeRequestService(getEm(), session).parseRows(cr.getRowsJson());
+        if ("DELETE_ROLE".equals(action)) {
+            for (Map<String, Object> row : rows) {
+                if (row.get("ROLE_ID") != null) roleIds.add(row.get("ROLE_ID").toString());
             }
-            for (String jpql : List.of(
-                    "SELECT COUNT(urm) FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId",
-                    "SELECT COUNT(c) FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId",
-                    "SELECT COUNT(g) FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId")) {
-                Long count = em.createQuery(jpql, Long.class)
-                        .setParameter("roleId", roleId.toString())
-                        .getSingleResult();
-                if (count > 0) {
-                    return true;
-                }
+        } else {
+            ownClientId = rows.isEmpty() || rows.get(0).get("CLIENT_UUID") == null
+                    ? null : rows.get(0).get("CLIENT_UUID").toString();
+            RealmModel realm = session.realms().getRealm(cr.getRealmId());
+            ClientModel client = realm == null || ownClientId == null
+                    ? null : session.clients().getClientById(realm, ownClientId);
+            if (client == null) {
+                return false;
+            }
+            client.getRolesStream().map(RoleModel::getId).forEach(roleIds::add);
+        }
+        EntityManager em = getEm();
+        for (String roleId : roleIds) {
+            if (!em.createQuery("SELECT urm.user.id FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId", String.class)
+                    .setParameter("roleId", roleId).setMaxResults(1).getResultList().isEmpty()) return true;
+            if (!em.createQuery("SELECT g.group.id FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId", String.class)
+                    .setParameter("roleId", roleId).setMaxResults(1).getResultList().isEmpty()) return true;
+            if (!em.createQuery("SELECT m.clientScope.id FROM ClientScopeRoleMappingEntity m WHERE m.role.id = :roleId", String.class)
+                    .setParameter("roleId", roleId).setMaxResults(1).getResultList().isEmpty()) return true;
+            for (String parentId : em.createQuery(
+                            "SELECT c.parentRole.id FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId", String.class)
+                    .setParameter("roleId", roleId).getResultList()) {
+                if (!roleIds.contains(parentId)) return true;
+            }
+            for (String clientId : em.createQuery(
+                            "SELECT s.clientId FROM ScopeMappingEntity s WHERE s.roleId = :roleId", String.class)
+                    .setParameter("roleId", roleId).getResultList()) {
+                if (!clientId.equals(ownClientId)) return true;
             }
         }
         return false;
