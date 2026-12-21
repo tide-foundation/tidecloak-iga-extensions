@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.stream.Collectors;
 
 /**
  * Extends JpaRealmProvider to intercept group/role/client creation and mutations
@@ -1105,7 +1106,7 @@ public class IgaRealmProvider extends JpaRealmProvider {
                 row.put("REALM_ID", realm.getId());
                 // Unwind every direct reference first. DELETE_ROLE waits on those CRs.
                 recordAndThrow(realm, "ROLE", role.getId(), "DELETE_ROLE", List.of(row),
-                        (em, service) -> fileUnassignments(em, service, realm, role));
+                        (em, service) -> fileUnassignments(em, service, realm, Set.of(role.getId()), null));
                 return false; // unreachable
             }
         }
@@ -1117,26 +1118,39 @@ public class IgaRealmProvider extends JpaRealmProvider {
                             List<Map<String, Object>> rows) {}
 
     /**
-     * File the CRs that unwind every direct reference to {@code role}: a REVOKE_ROLES per
-     * user, a REMOVE_COMPOSITE per parent composite, and a GROUP_REVOKE_ROLES per group.
-     * Returns their ids for the DELETE_ROLE to depend on. An identical pending CR is
-     * reused. If an entity has any other pending CR, throw a conflict before filing anything.
+     * File the CRs that unwind every direct reference to {@code roleIds}: REVOKE_ROLES per
+     * user, REMOVE_COMPOSITE per parent composite, GROUP_REVOKE_ROLES per group, and the
+     * scope allowlist removals. References between the removed roles, and allowlist entries
+     * of {@code ownClientId}, go with the delete, so they are skipped. Returns the CR ids for
+     * the delete to depend on. An identical pending CR is reused. If an entity has any other
+     * pending CR, throw a conflict before filing anything.
      */
     private List<String> fileUnassignments(EntityManager em, IgaChangeRequestService service,
-                                           RealmModel realm, RoleModel role) {
-        String roleId = role.getId();
+                                           RealmModel realm, Set<String> roleIds, String ownClientId) {
         List<Unassign> plan = new ArrayList<>();
-        for (String userId : idsOf(em, "SELECT urm.user.id FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId", roleId)) {
-            plan.add(new Unassign("USER", userId, "REVOKE_ROLES",
-                    List.of(Map.of("USER_ID", userId, "ROLE_ID", roleId))));
-        }
-        for (String parentId : idsOf(em, "SELECT c.parentRole.id FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId", roleId)) {
-            plan.add(new Unassign("ROLE", parentId, "REMOVE_COMPOSITE",
-                    List.of(Map.of("COMPOSITE", parentId, "CHILD_ROLE", roleId))));
-        }
-        for (String groupId : idsOf(em, "SELECT g.group.id FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId", roleId)) {
-            plan.add(new Unassign("GROUP", groupId, "GROUP_REVOKE_ROLES",
-                    List.of(Map.of("GROUP", groupId, "ROLE", roleId))));
+        for (String roleId : roleIds) {
+            for (String userId : idsOf(em, "SELECT urm.user.id FROM UserRoleMappingEntity urm WHERE urm.roleId = :roleId", roleId)) {
+                plan.add(new Unassign("USER", userId, "REVOKE_ROLES",
+                        List.of(Map.of("USER_ID", userId, "ROLE_ID", roleId))));
+            }
+            for (String parentId : idsOf(em, "SELECT c.parentRole.id FROM CompositeRoleEntity c WHERE c.childRole.id = :roleId", roleId)) {
+                if (roleIds.contains(parentId)) continue;
+                plan.add(new Unassign("ROLE", parentId, "REMOVE_COMPOSITE",
+                        List.of(Map.of("COMPOSITE", parentId, "CHILD_ROLE", roleId))));
+            }
+            for (String groupId : idsOf(em, "SELECT g.group.id FROM GroupRoleMappingEntity g WHERE g.roleId = :roleId", roleId)) {
+                plan.add(new Unassign("GROUP", groupId, "GROUP_REVOKE_ROLES",
+                        List.of(Map.of("GROUP", groupId, "ROLE", roleId))));
+            }
+            for (String scopeId : idsOf(em, "SELECT m.clientScope.id FROM ClientScopeRoleMappingEntity m WHERE m.role.id = :roleId", roleId)) {
+                plan.add(new Unassign("CLIENT_SCOPE", scopeId, "SCOPE_REMOVE_ROLE",
+                        List.of(Map.of("SCOPE_ID", scopeId, "ROLE_ID", roleId))));
+            }
+            for (String clientId : idsOf(em, "SELECT s.clientId FROM ScopeMappingEntity s WHERE s.roleId = :roleId", roleId)) {
+                if (clientId.equals(ownClientId)) continue;
+                plan.add(new Unassign("CLIENT", clientId, "SCOPE_MAPPING_REMOVE",
+                        List.of(Map.of("CLIENT_UUID", clientId, "ROLE_ID", roleId))));
+            }
         }
         // Pass 1: check every entity first, so a conflict files nothing.
         List<IgaChangeRequestEntity> dups = new ArrayList<>();
@@ -1195,7 +1209,10 @@ public class IgaRealmProvider extends JpaRealmProvider {
                 row.put("CLIENT_UUID", id);
                 row.put("CLIENT_ID", client.getClientId());
                 row.put("REALM_ID", realm.getId());
-                recordAndThrow(realm, "CLIENT", id, "DELETE_CLIENT", List.of(row));
+                // Unwind the client's roles first. DELETE_CLIENT waits on those CRs.
+                Set<String> roleIds = client.getRolesStream().map(RoleModel::getId).collect(Collectors.toSet());
+                recordAndThrow(realm, "CLIENT", id, "DELETE_CLIENT", List.of(row),
+                        (em, service) -> fileUnassignments(em, service, realm, roleIds, id));
                 return false; // unreachable
             }
         }
