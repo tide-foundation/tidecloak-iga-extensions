@@ -96,6 +96,10 @@ public class IgaServerCertDraftEntity {
     private String serialNumber;
 
     /** Issued resource-identity (workload mTLS client) certificate, PEM. */
+    /** Comma-separated DNS SAN names the client asked for, or null when none. Checked against the realm's tideDnsSuffixes. */
+    @Column(name = "DNS_NAMES", columnDefinition = "TEXT")
+    private String dnsNames;
+
     @Column(name = "CERTIFICATE", columnDefinition = "TEXT")
     private String certificate;
 
@@ -142,6 +146,9 @@ public class IgaServerCertDraftEntity {
 
     public String getSerialNumber() { return serialNumber; }
     public void setSerialNumber(String serialNumber) { this.serialNumber = serialNumber; }
+
+    public String getDnsNames() { return dnsNames; }
+    public void setDnsNames(String dnsNames) { this.dnsNames = dnsNames; }
 
     public String getCertificate() { return certificate; }
     public void setCertificate(String certificate) { this.certificate = certificate; }
