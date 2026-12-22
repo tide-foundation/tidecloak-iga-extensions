@@ -44,6 +44,7 @@ import org.tidecloak.iga.providers.IgaLicenseHistoryService;
 import org.tidecloak.iga.providers.IgaLicensingDraftService;
 import org.tidecloak.iga.providers.IgaConflictException;
 import org.tidecloak.iga.providers.IgaJitPolicyService;
+import org.tidecloak.iga.providers.IgaRealmCrlService;
 import org.tidecloak.iga.providers.IgaRolePolicyService;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
@@ -3574,6 +3575,8 @@ public class IgaAdminResource {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
         IgaServerCertDraftEntity updated = service.revoke(id);
+        // A revoked certificate must reach the published CRL: file the refresh for the admins to approve.
+        new IgaRealmCrlService(getEm(), getService()).requestRefresh(realm, currentUserId());
         return Response.ok(toServerCertDraftRepresentation(updated)).build();
     }
 

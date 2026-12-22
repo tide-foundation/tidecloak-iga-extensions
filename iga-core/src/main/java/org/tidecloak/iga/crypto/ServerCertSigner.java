@@ -8,21 +8,33 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.urls.UrlType;
 import org.keycloak.common.util.MultivaluedHashMap;
 
+import org.bouncycastle.asn1.ASN1Integer;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.TBSCertList;
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
+import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.midgard.Midgard;
 import org.midgard.Serialization.Tools;
 import org.midgard.models.ModelRequest;
+import org.midgard.models.RequestExtensions.ResourceIdentityCrlSignRequest;
 import org.midgard.models.RequestExtensions.ResourceIdentitySignRequest;
 import org.midgard.models.SignRequestSettingsMidgard;
 import org.midgard.models.SignatureResponse;
 import org.tidecloak.iga.attestors.TideAttestor;
 import org.tidecloak.iga.entities.IgaRealmCertEntity;
+import org.tidecloak.iga.entities.IgaRealmCrlEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
 import org.tidecloak.iga.nginx.PrivateHostname;
+import org.tidecloak.iga.providers.IgaRealmCrlService;
 
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.math.BigInteger;
 import java.nio.ByteOrder;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 
@@ -347,7 +359,7 @@ public final class ServerCertSigner {
      * {@code GetDataToAuthorize} hashes the draft and the expiry, so every {@code Set*} that shapes
      * either MUST already have run — call this at the very end of building the request.
      */
-    private static void authorizeWithVrk(RealmModel realm, ResourceIdentitySignRequest request,
+    private static void authorizeWithVrk(RealmModel realm, ModelRequest request,
                                          MultivaluedHashMap<String, String> config)
             throws Exception {
         String firstAdminAuthorizer = config.getFirst(TideAttestor.CFG_FIRST_ADMIN_AUTHORIZER);
@@ -385,8 +397,22 @@ public final class ServerCertSigner {
      * {@code TideAttestor.initializeApprovalRequestWithVrk}, which makes the same call.
      */
     private static void initializeCreationAuth(RealmModel realm,
-                                               ResourceIdentitySignRequest request,
+                                               ModelRequest request,
                                                MultivaluedHashMap<String, String> config)
+            throws Exception {
+        initializeCreationAuth(realm, request, config, MODEL_ID);
+    }
+
+    /**
+     * As {@link #initializeCreationAuth(RealmModel, ModelRequest, MultivaluedHashMap)}, labelling the
+     * creation wrapper with {@code modelId}. The enclave verifies the creation signature over the
+     * carrier's own id, so the label must name the model the carrier actually is: a CRL carrier
+     * labelled {@code ResourceIdentity:1} fails the vendor check in the approval enclave.
+     */
+    private static void initializeCreationAuth(RealmModel realm,
+                                               ModelRequest request,
+                                               MultivaluedHashMap<String, String> config,
+                                               String modelId)
             throws Exception {
         String gVrk = config.getFirst(CFG_GVRK);
         String gVrkCertificate = config.getFirst(CFG_GVRK_CERTIFICATE);
@@ -394,11 +420,11 @@ public final class ServerCertSigner {
                 || gVrkCertificate == null || gVrkCertificate.isBlank()) {
             throw new RuntimeException("IGA server-cert: tide-vendor-key component is missing MAIN "
                     + "gVRK authorizer material (gVRK/gVRKCertificate) for realm " + realm.getName()
-                    + " — cannot authorize a " + MODEL_ID + " request");
+                    + " — cannot authorize a " + modelId + " request");
         }
 
         ModelRequest.InitializeTideRequestWithVrk(request, TideAttestor.constructSignSettings(config),
-                MODEL_ID,
+                modelId,
                 HexFormat.of().parseHex(gVrk),
                 Base64.getDecoder().decode(gVrkCertificate));
     }
@@ -442,6 +468,164 @@ public final class ServerCertSigner {
         logger.infof("IGA cert: CR %s (realm %s) is firstAdmin — building the %s carrier at commit "
                 + "(no doken ceremony to accumulate).", crId, realm.getName(), MODEL_ID);
         return buildFresh.get();
+    }
+
+    // -------------------------------------------------------------------------
+    // CRL — ResourceIdentityCrl:1, the realm's X.509 revocation list
+    // -------------------------------------------------------------------------
+
+    /** Matches {@link ResourceIdentityCrlSignRequest}'s own Name/Version. */
+    private static final String CRL_MODEL_ID = "ResourceIdentityCrl:1";
+
+    /** Requested validity. Inside the ORK's 1h..24h bounds; the list is refreshed on every revocation. */
+    private static final long CRL_VALIDITY_SECONDS = 24L * 60 * 60;
+
+    /** The ORK returns one slot for a CRL: the TBSCertList it built. */
+    private static final int CRL_SLOT = 0;
+
+    private static final ASN1ObjectIdentifier CRL_NUMBER_OID = new ASN1ObjectIdentifier("2.5.29.20");
+
+    /**
+     * Build the CRL carrier the admin quorum approves: the realm attestation, the CRL number, the
+     * validity, and every revoked serial frozen on the sidecar. The ORK builds the TBSCertList from
+     * these and returns it; the cohort's Ed25519 signature over it is what makes the list valid.
+     *
+     * @param adminPolicyBytes M0 tide-realm-admin Policy bytes, or null (firstAdmin / dev)
+     */
+    public static String buildCrlApprovalModel(KeycloakSession session, RealmModel realm,
+                                               IgaRealmCrlEntity crl, byte[] adminPolicyBytes) {
+        MultivaluedHashMap<String, String> config = requireVendorKeyConfig(realm);
+        try {
+            boolean capable = TideAttestor.isRealSigningCapableRealm(realm);
+            boolean usePolicy = authorizedByDokenQuorum(session, realm);
+
+            ResourceIdentityCrlSignRequest request = new ResourceIdentityCrlSignRequest(usePolicy);
+            request.SetRealmAttestation(ResourceIdentityAttestations.realmConfig(session, realm));
+            request.SetCrl(unsignedMinimal(crl.getCrlNumber()), CRL_VALIDITY_SECONDS);
+            for (var entry : IgaRealmCrlService.parseRevoked(crl.getRevokedEntries())) {
+                request.AddRevoked(entry.serial(), entry.revokedAt().getEpochSecond());
+            }
+            request.SetCustomExpiry(System.currentTimeMillis() / 1000L + CARRIER_EXPIRY_SECONDS);
+
+            // Authorize LAST, as for the certificate carriers: the signature covers the draft and expiry.
+            if (capable) {
+                if (usePolicy) {
+                    initializeCreationAuth(realm, request, config, CRL_MODEL_ID);
+                } else {
+                    authorizeWithVrk(realm, request, config);
+                }
+            }
+            if (usePolicy && adminPolicyBytes != null) {
+                request.SetPolicy(adminPolicyBytes);
+            }
+
+            logger.infof("IGA CRL: built %s carrier for realm %s (crlNumber=%d, revoked=%d, authFlow=%s)",
+                    CRL_MODEL_ID, realm.getName(), crl.getCrlNumber(), crl.getRevokedCount(),
+                    usePolicy ? "Policy:1" : "VRK:1");
+            return Base64.getEncoder().encodeToString(request.Encode());
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("IGA CRL: failed to build " + CRL_MODEL_ID + " carrier for realm "
+                    + realm.getName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Sign a CRL refresh and return the finished DER CRL.
+     *
+     * <p>Trust is checked before anything is stored. The ORK's TBSCertList must verify under the
+     * realm's gVVK, which is the realm root CA's key, and must carry this realm's issuer, the CRL
+     * number and the revoked count the admins approved. Any mismatch fails the commit rather than
+     * publishing a list that differs from what was approved.
+     */
+    public static IssuedCrl issueCrl(KeycloakSession session, RealmModel realm, IgaRealmCrlEntity crl) {
+        MultivaluedHashMap<String, String> config = requireVendorKeyConfig(realm);
+        String carrier = resolveCarrier(session, realm, crlCrId(crl),
+                crl.getChangeRequest() != null ? crl.getChangeRequest().getRequestModel() : null,
+                () -> buildCrlApprovalModel(session, realm, crl, null));
+        try {
+            SignRequestSettingsMidgard settings = TideAttestor.constructSignSettings(config);
+            ModelRequest request = ModelRequest.FromBytes(Base64.getDecoder().decode(carrier));
+            stampCertificateTimestamp(request);
+
+            SignatureResponse response = Midgard.SignModel(settings, request);
+            if (response == null || response.Signatures == null || response.Signatures.length <= CRL_SLOT
+                    || response.AdditionalData == null) {
+                throw new RuntimeException("ORK returned no signature and TBSCertList for " + CRL_MODEL_ID);
+            }
+            byte[] tbs = Tools.TryGetValue(response.AdditionalData, CRL_SLOT);
+            if (tbs == null || tbs.length == 0) {
+                throw new RuntimeException("ORK returned no TBSCertList for " + CRL_MODEL_ID);
+            }
+            byte[] signature = decodeSig(response.Signatures[CRL_SLOT]);
+
+            byte[] gvvk = HexFormat.of().parseHex(requireGvvk(config, realm));
+            verifyEd25519(gvvk, tbs, signature);
+
+            TBSCertList list = TBSCertList.getInstance(tbs);
+            String expectedIssuer = "CN=realm_" + realm.getName() + "_ca";
+            if (!new X500Name(expectedIssuer).equals(list.getIssuer())) {
+                throw new RuntimeException("CRL issuer is '" + list.getIssuer() + "', expected '"
+                        + expectedIssuer + "'");
+            }
+            Extension crlNumber = list.getExtensions() == null ? null
+                    : list.getExtensions().getExtension(CRL_NUMBER_OID);
+            if (crlNumber == null || !new ASN1Integer(crl.getCrlNumber()).equals(crlNumber.getParsedValue())) {
+                throw new RuntimeException("CRL number in the signed list does not match the approved number "
+                        + crl.getCrlNumber());
+            }
+            int revokedCount = list.getRevokedCertificates() == null ? 0 : list.getRevokedCertificates().length;
+            if (revokedCount != crl.getRevokedCount()) {
+                throw new RuntimeException("signed CRL lists " + revokedCount + " revoked certificates, "
+                        + "approved " + crl.getRevokedCount());
+            }
+
+            byte[] der = CertificateRevocationList.assemble(tbs, signature);
+            long thisUpdate = list.getThisUpdate().getDate().getTime() / 1000L;
+            long nextUpdate = list.getNextUpdate().getDate().getTime() / 1000L;
+            logger.infof("IGA CRL: %s issued for realm %s — crlNumber=%d, revoked=%d, thisUpdate=%d, nextUpdate=%d",
+                    CRL_MODEL_ID, realm.getName(), crl.getCrlNumber(), revokedCount, thisUpdate, nextUpdate);
+            return new IssuedCrl(der, thisUpdate, nextUpdate);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("IGA CRL: " + CRL_MODEL_ID + " signing failed for realm "
+                    + realm.getName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** The unsigned minimal big-endian form of a positive CRL number (no leading zero octet). */
+    private static byte[] unsignedMinimal(long value) {
+        byte[] bytes = BigInteger.valueOf(value).toByteArray();
+        // toByteArray adds a zero octet when the high bit is set; the CRL number is unsigned.
+        return bytes.length > 1 && bytes[0] == 0 ? Arrays.copyOfRange(bytes, 1, bytes.length) : bytes;
+    }
+
+    private static void verifyEd25519(byte[] rawPublicKey, byte[] message, byte[] signature) {
+        Ed25519Signer verifier = new Ed25519Signer();
+        verifier.init(false, new Ed25519PublicKeyParameters(rawPublicKey, 0));
+        verifier.update(message, 0, message.length);
+        if (!verifier.verifySignature(signature)) {
+            throw new RuntimeException("CRL signature does not verify under the realm's gVVK");
+        }
+    }
+
+    private static String crlCrId(IgaRealmCrlEntity crl) {
+        return crl.getChangeRequest() != null ? crl.getChangeRequest().getId() : "<none>";
+    }
+
+    /** A signed CRL: the DER, and the thisUpdate / nextUpdate it carries (Unix seconds). */
+    public static final class IssuedCrl {
+        public final byte[] der;
+        public final long thisUpdate;
+        public final long nextUpdate;
+
+        IssuedCrl(byte[] der, long thisUpdate, long nextUpdate) {
+            this.der = der;
+            this.thisUpdate = thisUpdate;
+            this.nextUpdate = nextUpdate;
+        }
     }
 
     /** Validated certificates from one signing round. */

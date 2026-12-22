@@ -8,8 +8,10 @@ import org.keycloak.crypto.KeyWrapper;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.tidecloak.iga.entities.IgaRealmCertEntity;
+import org.tidecloak.iga.entities.IgaRealmCrlEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaRealmCertService;
+import org.tidecloak.iga.providers.IgaRealmCrlService;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -64,7 +66,20 @@ public final class NginxMaterialWriter {
     }
 
     /** What was written, and where nginx should point at it. */
-    public record Material(String realmId, long cryptoGeneration, Path directory) {
+    /**
+     * @param crlNumber the realm's issued CRL number, written as {@link #crlFileName}; 0 if none
+     */
+    public record Material(String realmId, long cryptoGeneration, Path directory, long crlNumber) {
+    }
+
+    /** The directory holding every generation and CRL file of one realm's private TLS material. */
+    public static Path realmDirectory(String realmId) {
+        return NginxRuntimeClient.runtimeDir().resolve("realm-material").resolve(realmId);
+    }
+
+    /** The file name a CRL is written under. The number makes each list a distinct file. */
+    public static String crlFileName(long crlNumber) {
+        return "crl-" + crlNumber + ".pem";
     }
 
     /**
@@ -81,13 +96,12 @@ public final class NginxMaterialWriter {
         }
 
         long generation = cryptoGenerationOf(service, realm.getId(), current);
-        Path target = NginxRuntimeClient.runtimeDir()
-                .resolve("realm-material")
-                .resolve(realm.getId())
-                .resolve(Long.toString(generation));
+        Path target = realmDirectory(realm.getId()).resolve(Long.toString(generation));
+        long crlNumber = writeCrl(realmDirectory(realm.getId()),
+                IgaRealmCrlService.findCurrent(em, realm.getId()));
 
         if (Files.isDirectory(target)) {
-            return new Material(realm.getId(), generation, target);
+            return new Material(realm.getId(), generation, target, crlNumber);
         }
 
         String privateKeyPem = resolveServerPrivateKeyPem(session, realm, current);
@@ -99,7 +113,44 @@ public final class NginxMaterialWriter {
         }
         log.infof("Materialized realm %s crypto generation %d at %s.",
                 realm.getName(), generation, target);
-        return new Material(realm.getId(), generation, target);
+        return new Material(realm.getId(), generation, target, crlNumber);
+    }
+
+    /**
+     * Write the realm's newest revocation list as {@link #crlFileName}, unless this replica already
+     * has that number on disk. The file is written under a temporary name and renamed into place,
+     * so nginx never reads a partial list.
+     *
+     * @return the CRL number now on disk, or 0 if the realm has issued no list
+     */
+    static long writeCrl(Path realmDirectory, IgaRealmCrlEntity crl) {
+        if (crl == null || crl.getCrlDer() == null) {
+            return 0;
+        }
+        long number = crl.getCrlNumber();
+        Path target = realmDirectory.resolve(crlFileName(number));
+        if (Files.isRegularFile(target)) {
+            return number;
+        }
+        try {
+            applyPermissions(realmDirectory.getParent(), DIR_PERMISSIONS);
+            Files.createDirectories(realmDirectory);
+            applyPermissions(realmDirectory, DIR_PERMISSIONS);
+            Path scratch = realmDirectory.resolve(crlFileName(number) + ".tmp." + UUID.randomUUID());
+            byte[] der = Base64.getDecoder().decode(crl.getCrlDer());
+            writeFile(scratch, derToCrlPem(der), CERT_PERMISSIONS);
+            Files.move(scratch, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not write CRL " + number + " to " + target, e);
+        }
+        log.infof("Wrote CRL %d to %s.", number, target);
+        return number;
+    }
+
+    /** PEM (RFC 7468) for a DER CRL: the label nginx's {@code ssl_crl} expects, 64-column base64. */
+    static String derToCrlPem(byte[] der) {
+        String body = Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(der);
+        return "-----BEGIN X509 CRL-----\n" + body + "\n-----END X509 CRL-----";
     }
 
     /**

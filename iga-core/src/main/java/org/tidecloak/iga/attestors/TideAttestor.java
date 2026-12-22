@@ -160,6 +160,8 @@ public class TideAttestor implements IgaAttestor {
      * {@link org.tidecloak.iga.providers.IgaRealmCertService#ACTION_TYPE}.
      */
     public static final String ACTION_REQUEST_REALM_CERT = "REQUEST_REALM_CERT";
+    /** Action type of a realm X.509 CRL refresh; the carrier is {@code ResourceIdentityCrl:1}. */
+    public static final String ACTION_REFRESH_SERVER_CRL = "REFRESH_SERVER_CRL";
 
     /**
      * Action type for a governed whole-realm delete. It is a NON-producer teardown CR
@@ -2363,6 +2365,10 @@ public class TideAttestor implements IgaAttestor {
         if (ACTION_REQUEST_REALM_CERT.equals(cr.getActionType())) {
             return buildRealmCertApprovalCarrier(session, realm, cr);
         }
+        // REFRESH_SERVER_CRL — the realm's X.509 revocation list, signed as ResourceIdentityCrl:1.
+        if (ACTION_REFRESH_SERVER_CRL.equals(cr.getActionType())) {
+            return buildCrlApprovalCarrier(session, realm, cr);
+        }
         // ACCUMULATION SHORT-CIRCUIT (covers BOTH the producer-unit and REGEN_ADMIN_POLICY
         // paths — this is the ONE place both flow through). The build is invoked once
         // per admin who opens the approval popup. The enclave APPENDS its doken onto whatever
@@ -3697,6 +3703,46 @@ public class TideAttestor implements IgaAttestor {
 
         log.infof("IGA realm-cert approval (phase 1): built + persisted a FRESH ResourceIdentity:1 "
                         + "realm-mode carrier for CR %s (realm %s).", cr.getId(), realm.getName());
+        return carrier;
+    }
+
+    /**
+     * <b>Phase 1</b> for the REFRESH_SERVER_CRL carrier.
+     *
+     * <p>The same ceremony and accumulation invariant as {@link #buildRealmCertApprovalCarrier}: the
+     * first open builds the carrier, and every later open returns the accumulated one, so each admin's
+     * doken stacks onto the others rather than replacing them. The revoked list is read from the
+     * sidecar, where it was frozen when the refresh was filed.
+     */
+    private String buildCrlApprovalCarrier(KeycloakSession session, RealmModel realm,
+                                           IgaChangeRequestEntity cr) {
+        List<org.tidecloak.iga.entities.IgaRealmCrlEntity> rows = session.getProvider(JpaConnectionProvider.class)
+                .getEntityManager()
+                .createNamedQuery("IgaRealmCrl.findByChangeRequestId",
+                        org.tidecloak.iga.entities.IgaRealmCrlEntity.class)
+                .setParameter("crId", cr.getId())
+                .getResultList();
+        if (rows.isEmpty()) {
+            throw new RuntimeException("IGA CRL approval: CR " + cr.getId()
+                    + " has no IGA_REALM_CRL sidecar — cannot build the ResourceIdentityCrl:1 carrier");
+        }
+
+        String existing = cr.getRequestModel();
+        if (existing != null && !existing.isBlank() && countRecordedApprovals(session, cr) >= 1) {
+            log.infof("IGA CRL approval (phase 1): CR %s already has %d recorded approval(s) "
+                            + "— returning the ACCUMULATED carrier verbatim.",
+                    cr.getId(), countRecordedApprovals(session, cr));
+            return existing;
+        }
+
+        String carrier = org.tidecloak.iga.crypto.ServerCertSigner.buildCrlApprovalModel(
+                session, realm, rows.get(0), readM0AdminPolicyBytes(session, realm));
+
+        cr.setRequestModel(carrier);
+        session.getProvider(JpaConnectionProvider.class).getEntityManager().flush();
+
+        log.infof("IGA CRL approval (phase 1): built + persisted a FRESH ResourceIdentityCrl:1 carrier "
+                        + "for CR %s (realm %s, crlNumber=%d).", cr.getId(), realm.getName(), rows.get(0).getCrlNumber());
         return carrier;
     }
 

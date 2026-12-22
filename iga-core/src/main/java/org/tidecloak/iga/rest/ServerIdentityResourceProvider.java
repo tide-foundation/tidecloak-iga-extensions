@@ -19,6 +19,7 @@ import org.tidecloak.iga.entities.IgaRealmCertEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaRealmCertService;
+import org.tidecloak.iga.providers.IgaRealmCrlService;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.providers.IgaServerCertEnrollmentTokenService;
 
@@ -576,6 +577,24 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
             return errorResponse(Response.Status.INTERNAL_SERVER_ERROR,
                     "Failed to generate CRL: " + e.getMessage());
         }
+    }
+
+    /**
+     * The realm's current X.509 CRL, DER-encoded (RFC 5280), signed by the realm root CA. No auth:
+     * a relying party fetches it to check whether a peer certificate has been revoked. The JSON
+     * {@code crl} route stays for the TideCloak token check; this is the form TLS stacks read.
+     */
+    @GET
+    @Path("crl.der")
+    @Produces("application/pkix-crl")
+    public Response getCrlDer() {
+        RealmModel realm = session.getContext().getRealm();
+        org.tidecloak.iga.entities.IgaRealmCrlEntity crl =
+                IgaRealmCrlService.findCurrent(getEm(), realm.getId());
+        if (crl == null) {
+            return errorResponse(Response.Status.NOT_FOUND, "No CRL has been issued for this realm");
+        }
+        return Response.ok(Base64.getDecoder().decode(crl.getCrlDer()), "application/pkix-crl").build();
     }
 
     // --- Helpers ---
