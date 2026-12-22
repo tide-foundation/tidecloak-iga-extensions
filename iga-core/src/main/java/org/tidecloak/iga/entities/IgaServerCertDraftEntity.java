@@ -100,6 +100,10 @@ public class IgaServerCertDraftEntity {
     @Column(name = "DNS_NAMES", columnDefinition = "TEXT")
     private String dnsNames;
 
+    /** The draft this certificate renews. When this certificate is issued, that draft is revoked. Null if none. */
+    @Column(name = "REPLACES_DRAFT_ID", length = 36)
+    private String replacesDraftId;
+
     @Column(name = "CERTIFICATE", columnDefinition = "TEXT")
     private String certificate;
 
@@ -149,6 +153,9 @@ public class IgaServerCertDraftEntity {
 
     public String getDnsNames() { return dnsNames; }
     public void setDnsNames(String dnsNames) { this.dnsNames = dnsNames; }
+
+    public String getReplacesDraftId() { return replacesDraftId; }
+    public void setReplacesDraftId(String replacesDraftId) { this.replacesDraftId = replacesDraftId; }
 
     public String getCertificate() { return certificate; }
     public void setCertificate(String certificate) { this.certificate = certificate; }
