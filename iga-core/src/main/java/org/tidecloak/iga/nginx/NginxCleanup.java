@@ -46,10 +46,14 @@ public final class NginxCleanup {
      * @param previous the one before it, or negative if there has not been one
      */
     public static void clean(long current, long previous) {
+        clean(NginxRuntimeClient.runtimeDir(), current, previous);
+    }
+
+    /** As {@link #clean(long, long)}, for the runtime directory {@code root}. */
+    static void clean(Path root, long current, long previous) {
         if (current < 0) {
             return;
         }
-        Path root = NginxRuntimeClient.runtimeDir();
 
         Set<Long> retained = new HashSet<>(List.of(current));
         if (previous >= 0) {
@@ -83,6 +87,21 @@ public final class NginxCleanup {
             Path directory = root.resolve("config-generations").resolve(Long.toString(generation));
             if (!Files.isDirectory(directory)) {
                 continue;
+            }
+            // Each CRL file a retained config names is kept; recorded as "crl:<path>".
+            Path realmsConf = directory.resolve("10-realms.conf");
+            if (Files.isRegularFile(realmsConf)) {
+                try {
+                    for (String line : Files.readAllLines(realmsConf)) {
+                        String trimmed = line.trim();
+                        if (trimmed.startsWith("ssl_crl ") && trimmed.endsWith(";")) {
+                            referenced.add("crl:" + trimmed.substring("ssl_crl ".length(), trimmed.length() - 1).trim());
+                        }
+                    }
+                } catch (IOException e) {
+                    log.warnf(e, "Could not read %s.", realmsConf);
+                    return null;
+                }
             }
             Path manifest = directory.resolve("manifest.json");
             if (!Files.isRegularFile(manifest)) {
@@ -129,8 +148,19 @@ public final class NginxCleanup {
                 }
                 deleteIfSettled(generation, "realm material");
             }
+            // CRL files are per number, beside the generations. Keep any a retained config names.
+            for (Path file : regularFiles(realm)) {
+                String name = file.getFileName().toString();
+                if (!name.startsWith("crl-") || !name.endsWith(".pem")) {
+                    continue;
+                }
+                if (referenced.contains("crl:" + file)) {
+                    continue;
+                }
+                deleteIfSettled(file, "CRL file");
+            }
             // The realm itself is gone, or has no certificate any more.
-            if (children(realm).isEmpty()) {
+            if (children(realm).isEmpty() && regularFiles(realm).isEmpty()) {
                 deleteIfSettled(realm, "realm material directory");
             }
         }
@@ -189,6 +219,19 @@ public final class NginxCleanup {
         }
         try (Stream<Path> entries = Files.list(directory)) {
             return entries.filter(Files::isDirectory).toList();
+        } catch (IOException e) {
+            log.warnf(e, "Could not list %s.", directory);
+            return List.of();
+        }
+    }
+
+    /** The regular files directly inside {@code directory}; {@link #children} returns only directories. */
+    private static List<Path> regularFiles(Path directory) {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(directory)) {
+            return entries.filter(Files::isRegularFile).toList();
         } catch (IOException e) {
             log.warnf(e, "Could not list %s.", directory);
             return List.of();
