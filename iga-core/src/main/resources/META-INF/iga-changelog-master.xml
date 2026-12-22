@@ -33,6 +33,5 @@
     <include file="META-INF/iga-changelog-2.15.0.xml"/>
     <include file="META-INF/iga-changelog-2.16.0.xml"/>
     <include file="META-INF/iga-changelog-2.17.0.xml"/>
-    <include file="META-INF/iga-changelog-2.18.0.xml"/>
 
 </databaseChangeLog>
