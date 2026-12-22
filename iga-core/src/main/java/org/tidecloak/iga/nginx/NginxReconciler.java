@@ -219,7 +219,7 @@ public final class NginxReconciler {
                     continue;
                 }
                 blocks.add(new NginxConfigRenderer.RealmBlock(
-                        realm.getId(), entry.getKey(), material.cryptoGeneration()));
+                        realm.getId(), entry.getKey(), material.cryptoGeneration(), material.crlNumber()));
             } catch (Exception e) {
                 log.errorf(e, "Could not materialize private TLS material for realm %s.",
                         realm.getName());

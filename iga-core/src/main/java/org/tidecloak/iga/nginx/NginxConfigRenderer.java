@@ -50,7 +50,8 @@ public final class NginxConfigRenderer {
     }
 
     /** One realm's private endpoint, resolved to everything the config needs to name it. */
-    public record RealmBlock(String realmId, String hostname, long cryptoGeneration) {
+    /** {@code crlNumber} is 0 while the realm has no issued revocation list. */
+    public record RealmBlock(String realmId, String hostname, long cryptoGeneration, long crlNumber) {
     }
 
     /** The realm's private hostname ({@link PrivateHostname}), or null if it cannot have one. */
@@ -146,11 +147,15 @@ public final class NginxConfigRenderer {
      * here — this file is included into that same {@code http} context.
      */
     private static String serverBlock(RealmBlock realm) {
-        String material = NginxRuntimeClient.runtimeDir()
-                .resolve("realm-material")
-                .resolve(realm.realmId())
+        String material = NginxMaterialWriter.realmDirectory(realm.realmId())
                 .resolve(Long.toString(realm.cryptoGeneration()))
                 .toString();
+        // The CRL is written beside the generations, not inside one, so a new list does not force
+        // a new certificate directory. Its file is named by CRL number and is never overwritten.
+        String crl = realm.crlNumber() > 0
+                ? "ssl_crl " + NginxMaterialWriter.realmDirectory(realm.realmId())
+                        .resolve(NginxMaterialWriter.crlFileName(realm.crlNumber())) + ";"
+                : "# No CRL issued for this realm yet.";
 
         return """
                 server {
@@ -164,6 +169,10 @@ public final class NginxConfigRenderer {
                     ssl_client_certificate @MATERIAL@/ca.pem;
                     ssl_verify_client on;
                     ssl_verify_depth 1;
+
+                    # Revoked client certificates are refused. The list is the one the realm signed
+                    # with its CA, so a client needs no separate trust for it.
+                    @CRL@
 
                     # Stop an SNI of realm A plus an HTTP Host of realm B from switching request
                     # context after the handshake verified against realm A's CA.
@@ -200,7 +209,8 @@ public final class NginxConfigRenderer {
                 }
                 """
                 .replace("@HOSTNAME@", realm.hostname())
-                .replace("@MATERIAL@", material);
+                .replace("@MATERIAL@", material)
+                .replace("@CRL@", crl);
     }
 
     /** Records which crypto generations this config pins, so cleanup knows what is still live. */

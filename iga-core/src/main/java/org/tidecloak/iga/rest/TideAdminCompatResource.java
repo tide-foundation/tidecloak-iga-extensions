@@ -42,6 +42,7 @@ import org.tidecloak.iga.entities.IgaRealmCertEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
 import org.tidecloak.iga.providers.IgaChangeRequestService;
 import org.tidecloak.iga.providers.IgaRealmCertService;
+import org.tidecloak.iga.providers.IgaRealmCrlService;
 import org.tidecloak.iga.providers.IgaServerCertDraftService;
 import org.tidecloak.iga.services.IgaAdoptCancel;
 import org.tidecloak.iga.services.IgaAdoptScan;
@@ -881,6 +882,20 @@ public class TideAdminCompatResource {
     }
 
     /**
+     * Why an attribute named for removal must be refused, or null when it may be removed. Refused: no name, and any
+     * IGA control attribute, whose removal would switch governance off or break its own bookkeeping.
+     */
+    static String removalRefusal(String name) {
+        if (name == null || name.isEmpty()) {
+            return "name is required";
+        }
+        if (name.startsWith("iga") || name.startsWith("isIGA") || name.equals("tide-realm-admin")) {
+            return "'" + name + "' is an IGA control attribute and cannot be removed here";
+        }
+        return null;
+    }
+
+    /**
      * Request removal of a realm attribute, such as a DNS suffix from {@code tideDnsSuffixes}. The realm-root PUT
      * never removes attributes on its own (a partial body would delete attributes it did not mention), so this is
      * the explicit route. Under IGA the removal is a {@code REMOVE_REALM_ATTRIBUTE} change request that needs the
@@ -893,14 +908,10 @@ public class TideAdminCompatResource {
     public Response removeRealmAttribute(Map<String, Object> body) {
         auth.realm().requireManageRealm();
         String name = body != null && body.get("name") instanceof String s ? s.trim() : null;
-        if (name == null || name.isEmpty()) {
+        String refusal = removalRefusal(name);
+        if (refusal != null) {
             return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", "name is required"))
-                    .build();
-        }
-        if (name.startsWith("iga") || name.startsWith("isIGA") || name.equals("tide-realm-admin")) {
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", "'" + name + "' is an IGA control attribute and cannot be removed here"))
+                    .entity(Map.of("error", refusal))
                     .build();
         }
         if (realm.getAttribute(name) == null) {
@@ -942,6 +953,10 @@ public class TideAdminCompatResource {
         boolean alreadyRevoked = draft.isRevoked();
         if (!alreadyRevoked) {
             service.revoke(id);
+            // Revoking must reach the published CRL: file the refresh for the admins to approve.
+            EntityManager crlEm = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+            new IgaRealmCrlService(crlEm, new IgaChangeRequestService(crlEm, session))
+                    .requestRefresh(realm, currentUserId());
         }
         return Response.ok(Map.of("revoked", alreadyRevoked ? 0 : 1, "id", id)).build();
     }

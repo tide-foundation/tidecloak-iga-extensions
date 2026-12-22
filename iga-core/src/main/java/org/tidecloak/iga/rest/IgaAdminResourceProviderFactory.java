@@ -9,6 +9,7 @@ import org.keycloak.models.utils.PostMigrationEvent;
 import org.keycloak.services.resources.admin.ext.AdminRealmResourceProviderFactory;
 import org.keycloak.services.scheduled.ClusterAwareScheduledTaskRunner;
 import org.keycloak.timer.TimerProvider;
+import org.tidecloak.iga.tasks.IgaCrlRefreshTask;
 import org.tidecloak.iga.tasks.IgaExpiredPolicySweepTask;
 
 public class IgaAdminResourceProviderFactory implements AdminRealmResourceProviderFactory {
@@ -62,8 +63,31 @@ public class IgaAdminResourceProviderFactory implements AdminRealmResourceProvid
         factory.register((ProviderEvent event) -> {
             if (event instanceof PostMigrationEvent) {
                 scheduleExpiredPolicySweep(factory);
+                scheduleCrlRefresh(factory);
             }
         });
+    }
+
+    /** How often the CRL refresh check runs. It only files a request when one is due, so this can be frequent. */
+    static final long CRL_REFRESH_INTERVAL_MS = 5L * 60L * 1000L;
+
+    private void scheduleCrlRefresh(KeycloakSessionFactory factory) {
+        try (KeycloakSession session = factory.create()) {
+            TimerProvider timer = session.getProvider(TimerProvider.class);
+            if (timer == null) {
+                log.warn("IGA CRL refresh not scheduled: no TimerProvider on this session.");
+                return;
+            }
+            // Cluster-aware for the same reason as the sweep: one node files each due refresh.
+            timer.schedule(
+                    new ClusterAwareScheduledTaskRunner(factory, new IgaCrlRefreshTask(), CRL_REFRESH_INTERVAL_MS),
+                    CRL_REFRESH_INTERVAL_MS,
+                    IgaCrlRefreshTask.TASK_NAME);
+            log.infof("IGA CRL refresh check scheduled every %d seconds.", CRL_REFRESH_INTERVAL_MS / 1000L);
+        } catch (RuntimeException e) {
+            // A realm without the refresh check still serves the CRL it has; it only stops renewing it.
+            log.warn("IGA CRL refresh could not be scheduled; continuing without it.", e);
+        }
     }
 
     private void scheduleExpiredPolicySweep(KeycloakSessionFactory factory) {

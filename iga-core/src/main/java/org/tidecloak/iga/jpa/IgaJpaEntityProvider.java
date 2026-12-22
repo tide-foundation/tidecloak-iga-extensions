@@ -9,6 +9,7 @@ import org.tidecloak.iga.entities.IgaForsetiContractEntity;
 import org.tidecloak.iga.entities.IgaLicenseHistoryEntity;
 import org.tidecloak.iga.entities.IgaLicensingDraftEntity;
 import org.tidecloak.iga.entities.IgaRealmCertEntity;
+import org.tidecloak.iga.entities.IgaRealmCrlEntity;
 import org.tidecloak.iga.entities.IgaRolePolicyEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
 import org.tidecloak.iga.entities.IgaServerCertEnrollmentTokenEntity;
@@ -32,6 +33,8 @@ public class IgaJpaEntityProvider implements JpaEntityProvider {
                 IgaServerCertDraftEntity.class,
                 IgaServerCertEnrollmentTokenEntity.class,
                 IgaRealmCertEntity.class,
+                IgaRealmCrlEntity.class,
+                org.tidecloak.iga.entities.IgaRealmCrlAuditEntity.class,
                 IgaLicensingDraftEntity.class,
                 IgaLicenseHistoryEntity.class,
                 IgaUnsignedEntityEntity.class,

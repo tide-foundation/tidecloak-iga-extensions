@@ -237,6 +237,7 @@ public class IgaReplayDispatcher {
                     r -> scopeMappingRemoveDirect(session, realm, r), setSigned, "SCOPE_MAPPING_REMOVE");
             case "REQUEST_SERVER_CERT" -> replayRequestServerCert(session, realm, cr, em);
             case "REQUEST_REALM_CERT" -> replayRequestRealmCert(session, realm, cr, em);
+            case "REFRESH_SERVER_CRL" -> replayRefreshServerCrl(session, realm, cr, em);
             case "INSTALL_LICENSE", "ROTATE_LICENSE" -> replayLicenseAction(cr);
 
             // ----- Governed IGA disable -----
@@ -1443,6 +1444,17 @@ public class IgaReplayDispatcher {
                 .issueCert(draft.getId(), issued.resourceCertificatePem,
                         issued.notBefore, issued.notAfter);
 
+        // A renewal revokes the draft it replaces (issueCert). That revocation has to reach the CRL,
+        // so file a refresh. Pending refreshes are reused, so a burst of renewals files one request.
+        if (draft.getReplacesDraftId() != null) {
+            org.tidecloak.iga.entities.IgaServerCertDraftEntity replaced =
+                    em.find(org.tidecloak.iga.entities.IgaServerCertDraftEntity.class, draft.getReplacesDraftId());
+            if (replaced != null && replaced.isRevoked()) {
+                new org.tidecloak.iga.providers.IgaRealmCrlService(em, new IgaChangeRequestService(em, session))
+                        .requestRefresh(realm, cr.getRequestedBy());
+            }
+        }
+
         log.infof("REQUEST_SERVER_CERT issued for CR %s (client %s, realm %s) — validated certificate "
                         + "stored, notAfter=%d, status ACTIVE.",
                 cr.getId(), draft.getClientId(), realm.getName(), issued.notAfter);
@@ -1507,6 +1519,43 @@ public class IgaReplayDispatcher {
         log.infof("REQUEST_REALM_CERT issued for CR %s (realm %s) — validated server certificate + "
                         + "root CA stored, server notAfter=%d, root CA notAfter=%d, nginx generation=%d.",
                 cr.getId(), realm.getName(), issued.serverNotAfter, issued.rootCaNotAfter, generation);
+    }
+
+    /**
+     * REFRESH_SERVER_CRL commit: the ORK signs the realm's revocation list, which is checked against
+     * the approved CRL number and revoked count, then stored on the sidecar. The realm serves the
+     * newest stored list from {@code tide-server-identity/crl.der}.
+     */
+    private static void replayRefreshServerCrl(KeycloakSession session, RealmModel realm,
+                                               IgaChangeRequestEntity cr, EntityManager em) {
+        List<org.tidecloak.iga.entities.IgaRealmCrlEntity> rows = em.createNamedQuery(
+                        "IgaRealmCrl.findByChangeRequestId", org.tidecloak.iga.entities.IgaRealmCrlEntity.class)
+                .setParameter("crId", cr.getId())
+                .getResultList();
+        if (rows.isEmpty()) {
+            log.warnf("REFRESH_SERVER_CRL commit: CR %s has no IGA_REALM_CRL sidecar — nothing to issue.", cr.getId());
+            return;
+        }
+        org.tidecloak.iga.entities.IgaRealmCrlEntity crl = rows.get(0);
+
+        if (!org.tidecloak.iga.attestors.TideAttestor.isRealSigningCapableRealm(realm)) {
+            log.infof("REFRESH_SERVER_CRL approved for CR %s but realm %s is not real-signing-capable "
+                    + "(no VVK material) — leaving the CRL un-issued.", cr.getId(), realm.getName());
+            return;
+        }
+
+        org.tidecloak.iga.crypto.ServerCertSigner.IssuedCrl issued =
+                org.tidecloak.iga.crypto.ServerCertSigner.issueCrl(session, realm, crl);
+
+        new org.tidecloak.iga.providers.IgaRealmCrlService(em, new IgaChangeRequestService(em, session))
+                .issueCrl(crl.getId(), issued.der, issued.thisUpdate, issued.nextUpdate);
+
+        // issueCrl advanced the nginx generation; tell the replicas to reconcile to it.
+        long generation = new org.tidecloak.iga.nginx.NginxGlobalCounterService(em).readDesiredGeneration();
+        org.tidecloak.iga.nginx.NginxGenerationNotifier.notifyAfterCommit(session, generation);
+
+        log.infof("REFRESH_SERVER_CRL issued for CR %s (realm %s) — crlNumber=%d, nextUpdate=%d.",
+                cr.getId(), realm.getName(), crl.getCrlNumber(), issued.nextUpdate);
     }
 
     // -------------------------------------------------------------------------
