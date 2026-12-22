@@ -2,17 +2,25 @@ package org.tidecloak.iga.providers;
 
 import org.keycloak.models.RealmModel;
 import org.tidecloak.iga.crypto.CertificateRevocationList;
+import org.tidecloak.iga.entities.IgaAuthorizationEntity;
 import org.tidecloak.iga.entities.IgaChangeRequestEntity;
+import org.tidecloak.iga.entities.IgaRealmCrlAuditEntity;
 import org.tidecloak.iga.entities.IgaRealmCrlEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
 
 import jakarta.persistence.EntityManager;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 /**
@@ -72,6 +80,15 @@ public class IgaRealmCrlService {
         for (IgaServerCertDraftEntity draft : revoked) {
             frozen.add(draft.getSerialNumber().toLowerCase() + ":" + draft.getRevokedAt() / 1000L);
         }
+        String frozenList = String.join(",", frozen);
+
+        // A refresh may only add to the list the realm last published. A serial missing from the
+        // new list would be un-revoked for every relying party, so it is refused here, before any
+        // admin is asked to approve it.
+        IgaRealmCrlEntity previous = findCurrent(em, realm.getId());
+        if (previous != null) {
+            requireAddOnly(previous.getCrlNumber(), serialsOf(previous.getRevokedEntries()), serialsOf(frozenList));
+        }
 
         long crlNumber = em.createNamedQuery("IgaRealmCrl.maxCrlNumber", Long.class)
                 .setParameter("realmId", realm.getId())
@@ -89,7 +106,7 @@ public class IgaRealmCrlService {
         entity.setRealmId(realm.getId());
         entity.setCrlNumber(crlNumber);
         entity.setRevokedCount(revoked.size());
-        entity.setRevokedEntries(String.join(",", frozen));
+        entity.setRevokedEntries(frozenList);
         entity.setCreatedAt(System.currentTimeMillis());
         em.persist(entity);
         em.flush();
@@ -111,8 +128,108 @@ public class IgaRealmCrlService {
         // A new list changes the file nginx must load, so it advances the generation in this same
         // transaction, as a certificate issuance does.
         new org.tidecloak.iga.nginx.NginxGlobalCounterService(em).allocateNextGeneration();
+        // The audit record is written here, in the same transaction as the signed list, so the
+        // issued list and its record commit or roll back together.
+        writeAudit(entity, System.currentTimeMillis());
         em.flush();
         return entity;
+    }
+
+    /** The approval trail of a refresh: who filed it, and every authorization recorded on it. */
+    private void writeAudit(IgaRealmCrlEntity entity, long issuedAt) {
+        IgaChangeRequestEntity cr = entity.getChangeRequest();
+        String approvers = "";
+        if (cr != null) {
+            List<IgaAuthorizationEntity> authorizations = em.createQuery(
+                            "SELECT a FROM IgaAuthorizationEntity a WHERE a.changeRequest.id = :crId ORDER BY a.createdAt",
+                            IgaAuthorizationEntity.class)
+                    .setParameter("crId", cr.getId())
+                    .getResultList();
+            List<String> recorded = new ArrayList<>(authorizations.size());
+            for (IgaAuthorizationEntity authorization : authorizations) {
+                recorded.add(authorization.getAuthorizedBy() + "=" + authorization.getApproval());
+            }
+            approvers = String.join(";", recorded);
+        }
+
+        IgaRealmCrlAuditEntity audit = new IgaRealmCrlAuditEntity();
+        audit.setId(UUID.randomUUID().toString());
+        audit.setRealmId(entity.getRealmId());
+        audit.setCrlId(entity.getId());
+        audit.setChangeRequestId(cr == null ? null : cr.getId());
+        audit.setCrlNumber(entity.getCrlNumber());
+        audit.setRequestedBy(cr == null ? null : cr.getRequestedBy());
+        audit.setApprovers(approvers);
+        audit.setPolicyId(null);
+        audit.setRevokedCount(entity.getRevokedCount());
+        audit.setRevokedSha256(revokedSha256(entity.getRevokedEntries()));
+        audit.setThisUpdate(entity.getThisUpdate());
+        audit.setNextUpdate(entity.getNextUpdate());
+        audit.setIssuedAt(issuedAt);
+        em.persist(audit);
+    }
+
+    /**
+     * The audit records for a realm, oldest CRL first. Append-only: nothing here changes a row.
+     */
+    public static List<IgaRealmCrlAuditEntity> auditTrail(EntityManager em, String realmId) {
+        return em.createQuery("SELECT a FROM IgaRealmCrlAuditEntity a WHERE a.realmId = :realmId ORDER BY a.crlNumber ASC",
+                        IgaRealmCrlAuditEntity.class)
+                .setParameter("realmId", realmId)
+                .getResultList();
+    }
+
+    /**
+     * The serials on a frozen list, lower-case hex, without their revocation times.
+     *
+     * @throws IllegalStateException when a stored entry is malformed
+     */
+    static Set<String> serialsOf(String stored) {
+        Set<String> serials = new TreeSet<>();
+        if (stored == null || stored.isEmpty()) {
+            return serials;
+        }
+        for (String item : stored.split(",")) {
+            int colon = item.indexOf(':');
+            if (colon <= 0) {
+                throw new IllegalStateException("Malformed revoked entry in CRL sidecar: " + item);
+            }
+            serials.add(item.substring(0, colon).toLowerCase(Locale.ROOT));
+        }
+        return serials;
+    }
+
+    /**
+     * Refuses a proposed list that drops any serial the previous list revoked.
+     *
+     * @throws IllegalStateException naming the first serial that would be un-revoked
+     */
+    static void requireAddOnly(long previousCrlNumber, Set<String> previouslyRevoked, Set<String> proposed) {
+        for (String serial : previouslyRevoked) {
+            if (!proposed.contains(serial)) {
+                throw new IllegalStateException("Refusing a CRL refresh that would un-revoke serial " + serial
+                        + ", which CRL " + previousCrlNumber + " lists as revoked. Revocations are only ever added.");
+            }
+        }
+    }
+
+    /** SHA-256 (lower-case hex) of the revoked list in canonical order, so the same revocations always hash alike. */
+    static String revokedSha256(String stored) {
+        Set<String> items = new TreeSet<>();
+        if (stored != null) {
+            for (String item : stored.split(",")) {
+                if (!item.isEmpty()) {
+                    items.add(item);
+                }
+            }
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(String.join(",", items).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /** The CRL the realm serves now: the newest signed one, or null before the first is issued. */

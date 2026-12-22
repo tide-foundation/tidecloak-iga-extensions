@@ -34,6 +34,7 @@ public class IgaJpaEntityProvider implements JpaEntityProvider {
                 IgaServerCertEnrollmentTokenEntity.class,
                 IgaRealmCertEntity.class,
                 IgaRealmCrlEntity.class,
+                org.tidecloak.iga.entities.IgaRealmCrlAuditEntity.class,
                 IgaLicensingDraftEntity.class,
                 IgaLicenseHistoryEntity.class,
                 IgaUnsignedEntityEntity.class,

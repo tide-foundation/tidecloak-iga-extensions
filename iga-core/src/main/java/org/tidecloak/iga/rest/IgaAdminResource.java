@@ -501,6 +501,39 @@ public class IgaAdminResource {
      * is the public Base64 {@code Policy:1} carrier; {@code approval} dokens are
      * public signatures/usernames. No VVK/VRK private keys, no eddsaPrivateKey.
      */
+    /**
+     * GET /iga/crl-audit: the realm's audit trail for issued CRLs, oldest first. One entry per signed
+     * CRL: the refresh's change request, who filed it, every authorization recorded on it, and the
+     * list's CRL number, validity window, revoked count and SHA-256. Read-only.
+     */
+    @GET
+    @Path("crl-audit")
+    @Produces(MediaType.APPLICATION_JSON)
+    public List<Map<String, Object>> listCrlAudit() {
+        auth.realm().requireManageRealm();
+
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (org.tidecloak.iga.entities.IgaRealmCrlAuditEntity a
+                : IgaRealmCrlService.auditTrail(getEm(), realm.getId())) {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", a.getId());
+            row.put("crl_id", a.getCrlId());
+            row.put("change_request_id", a.getChangeRequestId());
+            row.put("crl_number", a.getCrlNumber());
+            row.put("requested_by", a.getRequestedBy());
+            row.put("approvers", a.getApprovers() == null || a.getApprovers().isEmpty()
+                    ? List.of() : List.of(a.getApprovers().split(";")));
+            row.put("policy_id", a.getPolicyId());
+            row.put("revoked_count", a.getRevokedCount());
+            row.put("revoked_sha256", a.getRevokedSha256());
+            row.put("this_update", a.getThisUpdate());
+            row.put("next_update", a.getNextUpdate());
+            row.put("issued_at", a.getIssuedAt());
+            out.add(row);
+        }
+        return out;
+    }
+
     @GET
     @Path("change-requests/{id}/diagnostic-bundle")
     @Produces(MediaType.APPLICATION_JSON)

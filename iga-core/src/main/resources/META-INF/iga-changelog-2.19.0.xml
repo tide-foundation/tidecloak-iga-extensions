@@ -52,4 +52,44 @@
         </createIndex>
     </changeSet>
 
+    <!-- 4: IGA_REALM_CRL_AUDIT, one append-only record per issued CRL -->
+    <changeSet id="iga-2.19.0-4" author="tidecloak-iga">
+        <createTable tableName="IGA_REALM_CRL_AUDIT">
+            <column name="ID" type="VARCHAR(36)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="REALM_ID" type="VARCHAR(36)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="CRL_ID" type="VARCHAR(36)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="CHANGE_REQUEST_ID" type="VARCHAR(36)"/>
+            <column name="CRL_NUMBER" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="REQUESTED_BY" type="VARCHAR(255)"/>
+            <column name="APPROVERS" type="clob"/>
+            <column name="POLICY_ID" type="VARCHAR(255)"/>
+            <column name="REVOKED_COUNT" type="INT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="REVOKED_SHA256" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="THIS_UPDATE" type="BIGINT"/>
+            <column name="NEXT_UPDATE" type="BIGINT"/>
+            <column name="ISSUED_AT" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+    </changeSet>
+
+    <!-- 5: audit lookup by realm, in CRL-number order -->
+    <changeSet id="iga-2.19.0-5" author="tidecloak-iga">
+        <createIndex tableName="IGA_REALM_CRL_AUDIT" indexName="IDX_IGA_REALM_CRL_AUDIT_REALM">
+            <column name="REALM_ID"/>
+        </createIndex>
+    </changeSet>
+
 </databaseChangeLog>
