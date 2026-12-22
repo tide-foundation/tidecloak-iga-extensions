@@ -66,6 +66,24 @@ public class IgaServerCertDraftService {
                                                    String publicKeyFingerprint,
                                                    String serialNumber,
                                                    List<String> dependsOn) {
+        return createRequest(realm, requestedBy, clientId, csr, publicKey, publicKeyFingerprint,
+                serialNumber, dependsOn, null);
+    }
+
+    /**
+     * As {@link #createRequest(RealmModel, String, String, String, String, String, String, List)}, also recording the
+     * DNS SAN names requested (comma-separated, or null). The names travel into the approval carrier, so the admins
+     * approve exactly these.
+     */
+    public IgaServerCertDraftEntity createRequest(RealmModel realm,
+                                                   String requestedBy,
+                                                   String clientId,
+                                                   String csr,
+                                                   String publicKey,
+                                                   String publicKeyFingerprint,
+                                                   String serialNumber,
+                                                   List<String> dependsOn,
+                                                   String dnsNames) {
         // Build the row payload that the parent CR carries. This is what the
         // replay dispatcher will see when REQUEST_SERVER_CERT is approved.
         Map<String, Object> row = new HashMap<>();
@@ -73,6 +91,7 @@ public class IgaServerCertDraftService {
         row.put("public_key", publicKey);
         if (publicKeyFingerprint != null) row.put("public_key_fingerprint", publicKeyFingerprint);
         if (serialNumber != null) row.put("serial_number", serialNumber);
+        if (dnsNames != null) row.put("dns_names", dnsNames); // shown to the approving admins with the request
 
         IgaChangeRequestEntity cr = changeRequestService.create(
                 realm,
@@ -93,6 +112,7 @@ public class IgaServerCertDraftService {
         entity.setPublicKey(publicKey);
         entity.setPublicKeyFingerprint(publicKeyFingerprint);
         entity.setSerialNumber(serialNumber);
+        entity.setDnsNames(dnsNames);
         entity.setRevoked(false);
         entity.setCreatedAt(now);
         em.persist(entity);
