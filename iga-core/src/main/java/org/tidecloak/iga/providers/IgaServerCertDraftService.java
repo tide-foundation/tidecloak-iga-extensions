@@ -9,7 +9,6 @@ import jakarta.persistence.TypedQuery;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -139,33 +138,6 @@ public class IgaServerCertDraftService {
         entity.setNotBefore(notBefore);
         entity.setNotAfter(notAfter);
         entity.setUpdatedAt(System.currentTimeMillis());
-
-        // Explicit renewal: the certificate this one replaces is revoked now that its successor is issued. Only the
-        // named draft, and only when it belongs to the same realm and client. Other replicas hold other keys and are
-        // not touched.
-        String replacedId = entity.getReplacesDraftId();
-        if (replacedId != null) {
-            IgaServerCertDraftEntity replaced = em.find(IgaServerCertDraftEntity.class, replacedId);
-            if (replaced != null && !replaced.isRevoked()
-                    && Objects.equals(replaced.getRealmId(), entity.getRealmId())
-                    && Objects.equals(replaced.getClientId(), entity.getClientId())) {
-                revoke(replacedId);
-            }
-        }
-        em.flush();
-        return entity;
-    }
-
-    /**
-     * Record which draft a request renews. Called once the request is filed, so the link is durable before the
-     * certificate can be issued.
-     */
-    public IgaServerCertDraftEntity attachReplaces(String draftId, String replacedDraftId) {
-        IgaServerCertDraftEntity entity = em.find(IgaServerCertDraftEntity.class, draftId);
-        if (entity == null) {
-            throw new IllegalArgumentException("Server cert draft not found: " + draftId);
-        }
-        entity.setReplacesDraftId(replacedDraftId);
         em.flush();
         return entity;
     }

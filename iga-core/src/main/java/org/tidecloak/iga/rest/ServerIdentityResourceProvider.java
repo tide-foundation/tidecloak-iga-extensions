@@ -218,8 +218,7 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
     @Consumes({CSR_MEDIA_TYPE, MediaType.TEXT_PLAIN, MediaType.APPLICATION_OCTET_STREAM,
                MediaType.WILDCARD})
     @Produces(MediaType.APPLICATION_JSON)
-    public Response requestCertificate(String body, @QueryParam("dnsNames") String dnsNames,
-                                       @QueryParam("replaces") String replaces) {
+    public Response requestCertificate(String body, @QueryParam("dnsNames") String dnsNames) {
         try {
             RealmModel realm = session.getContext().getRealm();
 
@@ -305,23 +304,6 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
                     realm.getAttribute(RealmAttestationExporter.DNS_SUFFIXES_ATTR));
             String dnsNamesWire = requestedDnsNames.isEmpty() ? null : String.join(",", requestedDnsNames);
 
-            // Explicit renewal. ?replaces=<draft id> names the certificate this one renews. It must be an ACTIVE
-            // certificate of this same client in this realm; anything else is refused before anything is filed.
-            // The replaced certificate is revoked when this one is issued (see IgaServerCertDraftService#issueCert).
-            String replacesDraftId = null;
-            if (replaces != null && !replaces.isBlank()) {
-                IgaServerCertDraftEntity old = getService().findById(replaces.trim());
-                if (old == null || !realm.getId().equals(old.getRealmId()) || !clientId.equals(old.getClientId())) {
-                    return errorResponse(Response.Status.BAD_REQUEST,
-                            "replaces names no certificate of this client in this realm");
-                }
-                if (old.isRevoked() || old.getCertificate() == null) {
-                    return errorResponse(Response.Status.CONFLICT,
-                            "replaces names a certificate that is not active");
-                }
-                replacesDraftId = old.getId();
-            }
-
             // FIRST client to enroll in a realm also files the realm-certificate request;
             // every later enrolment finds it already issued or already queued and skips.
             String realmCertCrId = ensureRealmCertRequested(realm, clientId);
@@ -341,9 +323,6 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
                     HexFormat.of().formatHex(ServerCertSigner.newSerialNumber()),
                     realmCertCrId == null ? null : List.of(realmCertCrId),
                     dnsNamesWire);
-            if (replacesDraftId != null) {
-                getService().attachReplaces(created.getId(), replacesDraftId);
-            }
 
             // Atomic single-use consume AFTER the CR is filed. The conditional UPDATE is the
             // TOCTOU guard: under a concurrent double-present exactly one caller consumes the

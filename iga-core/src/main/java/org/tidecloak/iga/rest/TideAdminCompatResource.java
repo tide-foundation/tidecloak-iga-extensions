@@ -881,38 +881,6 @@ public class TideAdminCompatResource {
     }
 
     /**
-     * Request removal of a realm attribute, such as a DNS suffix from {@code tideDnsSuffixes}. The realm-root PUT
-     * never removes attributes on its own (a partial body would delete attributes it did not mention), so this is
-     * the explicit route. Under IGA the removal is a {@code REMOVE_REALM_ATTRIBUTE} change request that needs the
-     * usual approval. The IGA control attributes are refused here, so a removal cannot switch governance off.
-     */
-    @POST
-    @Path("remove-realm-attribute")
-    @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response removeRealmAttribute(Map<String, Object> body) {
-        auth.realm().requireManageRealm();
-        String name = body != null && body.get("name") instanceof String s ? s.trim() : null;
-        if (name == null || name.isEmpty()) {
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", "name is required"))
-                    .build();
-        }
-        if (name.startsWith("iga") || name.startsWith("isIGA") || name.equals("tide-realm-admin")) {
-            return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(Map.of("error", "'" + name + "' is an IGA control attribute and cannot be removed here"))
-                    .build();
-        }
-        if (realm.getAttribute(name) == null) {
-            return Response.status(Response.Status.NOT_FOUND)
-                    .entity(Map.of("error", "realm attribute '" + name + "' is not set"))
-                    .build();
-        }
-        realm.removeAttribute(name);
-        return Response.ok(Map.of("name", name, "removal", "requested")).build();
-    }
-
-    /**
      * Revoke a single server-cert draft. The body key is the draft {@code id} — the row identifier
      * the GET above already returns as {@code id}.
      *
