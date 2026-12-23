@@ -102,13 +102,6 @@ public final class RealmAttestationExporter {
             "frontendUrl", "acr.loa.map", "organizationsEnabled");
 
     /**
-     * Realm attribute holding the DNS suffixes this realm's resource identities may certify dNSName SANs under
-     * (comma-separated). Emitted into {@code realm_config} only when set, so a realm that never sets it keeps the
-     * exact bytes, and the stamps made from them, that it had before.
-     */
-    public static final String DNS_SUFFIXES_ATTR = "tideDnsSuffixes";
-
-    /**
      * Protocol-mapper factory ids whose mappers do NOT contribute to the JWT body
      * and must therefore be filtered out of the producer's emit closure.
      *
@@ -1150,10 +1143,6 @@ public final class RealmAttestationExporter {
         for (String key : REALM_CONFIG_ATTR_KEYS) {
             String val = realm.getAttribute(key);
             attrs.add(new NameValue(key, val == null ? "" : val));
-        }
-        String dnsSuffixes = realm.getAttribute(DNS_SUFFIXES_ATTR);
-        if (dnsSuffixes != null && !dnsSuffixes.isEmpty()) {
-            attrs.add(new NameValue(DNS_SUFFIXES_ATTR, dnsSuffixes));
         }
         attrs.sort(java.util.Comparator.comparing(NameValue::name));
         return attrs;

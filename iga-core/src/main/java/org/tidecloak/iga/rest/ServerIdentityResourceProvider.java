@@ -12,8 +12,6 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.services.resource.RealmResourceProvider;
 import org.tidecloak.iga.crypto.CertificationRequestParser;
-import org.tidecloak.iga.crypto.ResourceIdentityDnsNames;
-import org.tidecloak.iga.producer.RealmAttestationExporter;
 import org.tidecloak.iga.crypto.ServerCertSigner;
 import org.tidecloak.iga.entities.IgaRealmCertEntity;
 import org.tidecloak.iga.entities.IgaServerCertDraftEntity;
@@ -218,7 +216,7 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
     @Consumes({CSR_MEDIA_TYPE, MediaType.TEXT_PLAIN, MediaType.APPLICATION_OCTET_STREAM,
                MediaType.WILDCARD})
     @Produces(MediaType.APPLICATION_JSON)
-    public Response requestCertificate(String body, @QueryParam("dnsNames") String dnsNames) {
+    public Response requestCertificate(String body) {
         try {
             RealmModel realm = session.getContext().getRealm();
 
@@ -298,12 +296,6 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
                 }
             }
 
-            // Optional DNS SAN names. Checked here against the realm's tideDnsSuffixes so a name the realm does not
-            // allow is refused now, before anything is filed. The ORK checks the same rules again before it signs.
-            List<String> requestedDnsNames = ResourceIdentityDnsNames.parse(dnsNames,
-                    realm.getAttribute(RealmAttestationExporter.DNS_SUFFIXES_ATTR));
-            String dnsNamesWire = requestedDnsNames.isEmpty() ? null : String.join(",", requestedDnsNames);
-
             // FIRST client to enroll in a realm also files the realm-certificate request;
             // every later enrolment finds it already issued or already queued and skips.
             String realmCertCrId = ensureRealmCertRequested(realm, clientId);
@@ -321,8 +313,7 @@ public class ServerIdentityResourceProvider implements RealmResourceProvider {
                     publicKey,
                     fingerprint,
                     HexFormat.of().formatHex(ServerCertSigner.newSerialNumber()),
-                    realmCertCrId == null ? null : List.of(realmCertCrId),
-                    dnsNamesWire);
+                    realmCertCrId == null ? null : List.of(realmCertCrId));
 
             // Atomic single-use consume AFTER the CR is filed. The conditional UPDATE is the
             // TOCTOU guard: under a concurrent double-present exactly one caller consumes the

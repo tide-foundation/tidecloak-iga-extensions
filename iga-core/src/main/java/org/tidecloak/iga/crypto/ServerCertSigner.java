@@ -119,9 +119,7 @@ public final class ServerCertSigner {
             request.SetResourceIdentityRequest(
                     Base64.getUrlDecoder().decode(draft.getCsr()),
                     ResourceIdentityAttestations.clientConfig(session, realm, draft),
-                    HexFormat.of().parseHex(draft.getSerialNumber()),
-                    draft.getDnsNames() == null ? null
-                            : draft.getDnsNames().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    HexFormat.of().parseHex(draft.getSerialNumber()));
             // SetTidecloakRealmRequest is deliberately NOT called: the realm server certificate and
             // the root CA are realm-scoped, not per-enrolment, so requesting them on every workload
             // enrolment would re-issue Tidecloak's own TLS certificate each time. Leaving it unset
